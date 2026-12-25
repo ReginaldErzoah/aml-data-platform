@@ -1,8 +1,8 @@
 from aml_data_platform.validate import (
     has_required_fields,
     is_valid_amount,
-    is_valid_timestamp,
     is_valid_laundering_label,
+    is_valid_timestamp,
     is_valid_transaction,
 )
 

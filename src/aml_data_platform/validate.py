@@ -1,5 +1,5 @@
-from datetime import datetime
 import math
+from datetime import datetime
 
 REQUIRED_FIELDS = [
     "timestamp",
@@ -39,13 +39,13 @@ def is_valid_timestamp(timestamp: str) -> bool:
     try:
         parsed_timestamp = datetime.strptime(timestamp, "%Y/%m/%d %H:%M")
         return parsed_timestamp.strftime("%Y/%m/%d %H:%M") == timestamp
-    
+
     except ValueError:
         return False
-    
+
 
 def is_valid_laundering_label(label: str) -> bool:
-    return label in {"0","1"}
+    return label in {"0", "1"}
 
 
 def is_valid_transaction(transaction: dict[str, str]) -> bool:
