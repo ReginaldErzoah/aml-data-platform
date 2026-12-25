@@ -1,4 +1,4 @@
-from aml_data_platform.validate import is_valid_amount, is_valid_transaction
+from aml_data_platform.validate import (has_required_fields,is_valid_amount, is_valid_transaction)
 
 
 def test_is_valid_amount():
@@ -21,3 +21,35 @@ def test_is_valid_transaction():
 
     both_invalid_transaction = {"amount_received": "abc", "amount_paid": "xyz"}
     assert is_valid_transaction(both_invalid_transaction) is False
+
+
+def test_has_required_fields():
+    valid_fields = {
+        "timestamp": "2022/09/01 00:20",
+        "from_bank": "010",
+        "from_account": "8000EBD30",
+        "to_bank": "010",
+        "to_account": "8000F5340",
+        "amount_received": "3697.34",
+        "receiving_currency": "US Dollar",
+        "amount_paid": "3697.34",
+        "payment_currency": "US Dollar",
+        "payment_format": "Reinvestment",
+        "is_laundering": "0",
+    }
+    assert has_required_fields(valid_fields) is True
+    
+    invalid_fields = {
+            "timestamp": "2022/09/01 00:20",
+            "from_bank": " ",
+            "to_bank": "010",
+            "to_account": "8000F5340",
+            "amount_received": "3697.34",
+            "receiving_currency": "US Dollar",
+            "amount_paid": "3697.34",
+            "payment_currency": "US Dollar",
+            "payment_format": "Reinvestment",
+            "is_laundering": "0",
+        }
+    
+    assert has_required_fields(invalid_fields) is False
