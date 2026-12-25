@@ -10,3 +10,16 @@ def is_valid_transaction(transaction: dict[str, str]) -> bool:
     return is_valid_amount(transaction["amount_received"]) and is_valid_amount(
         transaction["amount_paid"]
     )
+
+
+REQUIRED_FIELDS = ["timestamp","from_bank","from_account","to_bank","to_account","amount_received","receiving_currency","amount_paid","payment_currency","payment_format","is_laundering"]
+
+def has_required_fields(transaction: dict[str,str]) -> bool:
+    for field in REQUIRED_FIELDS:
+        if field not in transaction:
+            return False
+
+        if not transaction[field].strip():
+            return False
+
+    return True
