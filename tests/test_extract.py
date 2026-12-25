@@ -1,6 +1,9 @@
 import csv
+
 import pytest
+
 from aml_data_platform.extract import extract_transactions
+
 
 def test_extract_transactions(tmp_path):
     file_path = tmp_path/"transactions.csv"
