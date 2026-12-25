@@ -71,11 +71,19 @@ def test_is_valid_transaction():
 
     assert is_valid_transaction(valid_transaction) is True
 
-    invalid_paid_transaction = {"amount_received": "500.00", "amount_paid": "abc"}
+    invalid_paid_transaction = valid_transaction.copy()
+    invalid_paid_transaction["amount_paid"] = "abc"
     assert is_valid_transaction(invalid_paid_transaction) is False
 
-    invalid_received_transaction = {"amount_received": "abc", "amount_paid": "500.00"}
+    invalid_received_transaction = valid_transaction.copy()
+    invalid_received_transaction["amount_received"] = "abc"
     assert is_valid_transaction(invalid_received_transaction) is False
 
-    both_invalid_transaction = {"amount_received": "abc", "amount_paid": "xyz"}
+    both_invalid_transaction = valid_transaction.copy()
+    both_invalid_transaction["amount_received"] = "abc"
+    both_invalid_transaction["amount_paid"] = "xyz"
     assert is_valid_transaction(both_invalid_transaction) is False
+
+    invalid_timestamp_transaction = valid_transaction.copy()
+    invalid_timestamp_transaction["timestamp"] = "2022/02/30 00:20"
+    assert is_valid_transaction(invalid_timestamp_transaction) is False
