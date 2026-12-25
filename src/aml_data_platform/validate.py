@@ -1,4 +1,5 @@
 from datetime import datetime
+import math
 
 REQUIRED_FIELDS = [
     "timestamp",
@@ -17,8 +18,8 @@ REQUIRED_FIELDS = [
 
 def is_valid_amount(amount: str) -> bool:
     try:
-        float(amount)
-        return True
+        numeric_amount = float(amount)
+        return math.isfinite(numeric_amount) and numeric_amount > 0
     except ValueError:
         return False
 
@@ -42,6 +43,13 @@ def is_valid_timestamp(timestamp: str) -> bool:
     except ValueError:
         return False
     
+
+
+
+
+
+
+
 
 def is_valid_transaction(transaction: dict[str, str]) -> bool:
     return (
