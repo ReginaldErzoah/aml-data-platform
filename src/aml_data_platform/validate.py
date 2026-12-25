@@ -44,11 +44,8 @@ def is_valid_timestamp(timestamp: str) -> bool:
         return False
     
 
-
-
-
-
-
+def is_valid_laundering_label(label: str) -> bool:
+    return label in {"0","1"}
 
 
 def is_valid_transaction(transaction: dict[str, str]) -> bool:
@@ -57,4 +54,5 @@ def is_valid_transaction(transaction: dict[str, str]) -> bool:
         and is_valid_amount(transaction["amount_received"])
         and is_valid_amount(transaction["amount_paid"])
         and is_valid_timestamp(transaction["timestamp"])
+        and is_valid_laundering_label(transaction["is_laundering"])
     )
