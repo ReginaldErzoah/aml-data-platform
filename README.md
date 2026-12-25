@@ -7,6 +7,7 @@ https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laun
 
 ### Project structure
 
+```
 aml-data-engineering-platform/
 │
 ├── data/
@@ -43,3 +44,4 @@ aml-data-engineering-platform/
 ├── .env.example
 ├── .gitignore
 └── README.md
+```
