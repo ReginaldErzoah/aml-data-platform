@@ -1,3 +1,5 @@
+from datetime import datetime
+
 REQUIRED_FIELDS = [
     "timestamp",
     "from_bank",
@@ -31,6 +33,15 @@ def has_required_fields(transaction: dict[str, str]) -> bool:
 
     return True
 
+
+def is_valid_timestamp(timestamp: str) -> bool:
+    try:
+        parsed_timestamp = datetime.strptime(timestamp, "%Y/%m/%d %H:%M")
+        return parsed_timestamp.strftime("%Y/%m/%d %H:%M") == timestamp
+    
+    except ValueError:
+        return False
+    
 
 def is_valid_transaction(transaction: dict[str, str]) -> bool:
     return (

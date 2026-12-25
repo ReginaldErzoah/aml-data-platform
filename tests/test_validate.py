@@ -1,6 +1,7 @@
 from aml_data_platform.validate import (
     has_required_fields,
     is_valid_amount,
+    is_valid_timestamp,
     is_valid_transaction,
 )
 
@@ -43,6 +44,14 @@ def test_has_required_fields():
     }
 
     assert has_required_fields(invalid_fields) is False
+
+
+def test_is_valid_timestamp():
+    assert is_valid_timestamp("2022/09/01 00:20") is True
+    assert is_valid_timestamp("2022/02/30 00:20") is False
+    assert is_valid_timestamp("2022-09-01 00:20") is False
+    assert is_valid_timestamp("2022/09/01 25:00") is False
+    assert is_valid_timestamp("") is False
 
 
 def test_is_valid_transaction():
