@@ -1,16 +1,13 @@
 [project]
 name = "aml-data-platform"
 version = "0.1.0"
-description = "Add your description here"
+description = "A financial data engineering platform for processing and managing anti-money laundering transaction data."
 readme = "README.md"
 authors = [
     { name = "Reginald Erzoah", email = "reginalderzoah10@gmail.com" }
 ]
 requires-python = ">=3.13"
 dependencies = []
-
-[project.scripts]
-aml-data-platform = "aml_data_platform:main"
 
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]
