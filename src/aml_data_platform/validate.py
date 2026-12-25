@@ -48,4 +48,5 @@ def is_valid_transaction(transaction: dict[str, str]) -> bool:
         has_required_fields(transaction)
         and is_valid_amount(transaction["amount_received"])
         and is_valid_amount(transaction["amount_paid"])
+        and is_valid_timestamp(transaction["timestamp"])
     )
