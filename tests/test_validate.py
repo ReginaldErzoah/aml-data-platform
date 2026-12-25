@@ -10,6 +10,14 @@ def test_is_valid_amount():
 
 
 def test_is_valid_transaction():
-    transaction = {"amount_received": "500.00", "amount_paid":"500.00"}
-    
-    assert is_valid_transaction(transaction) is True
+    valid_transaction = {"amount_received": "500.00", "amount_paid": "500.00"}
+    assert is_valid_transaction(valid_transaction) is True
+
+    invalid_paid_transaction = {"amount_received": "500.00", "amount_paid": "abc"}
+    assert is_valid_transaction(invalid_paid_transaction) is False
+
+    invalid_received_transaction = {"amount_received": "abc", "amount_paid": "500.00"}
+    assert is_valid_transaction(invalid_received_transaction) is False
+
+    both_invalid_transaction = {"amount_received": "abc", "amount_paid": "xyz"}
+    assert is_valid_transaction(both_invalid_transaction) is False
