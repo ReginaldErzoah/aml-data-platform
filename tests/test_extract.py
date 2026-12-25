@@ -1,4 +1,5 @@
 import csv
+import pytest
 from aml_data_platform.extract import extract_transactions
 
 def test_extract_transactions(tmp_path):
@@ -27,3 +28,10 @@ def test_extract_transactions(tmp_path):
     "payment_format": "Reinvestment",
     "is_laundering": "0",
     }
+
+
+def test_extract_transactions_file_not_found(tmp_path):
+    file_path = tmp_path/"missing.csv"
+
+    with  pytest.raises(FileNotFoundError):
+        next(extract_transactions(file_path))
