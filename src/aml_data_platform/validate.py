@@ -1,3 +1,18 @@
+REQUIRED_FIELDS = [
+    "timestamp",
+    "from_bank",
+    "from_account",
+    "to_bank",
+    "to_account",
+    "amount_received",
+    "receiving_currency",
+    "amount_paid",
+    "payment_currency",
+    "payment_format",
+    "is_laundering",
+]
+
+
 def is_valid_amount(amount: str) -> bool:
     try:
         float(amount)
@@ -6,15 +21,7 @@ def is_valid_amount(amount: str) -> bool:
         return False
 
 
-def is_valid_transaction(transaction: dict[str, str]) -> bool:
-    return is_valid_amount(transaction["amount_received"]) and is_valid_amount(
-        transaction["amount_paid"]
-    )
-
-
-REQUIRED_FIELDS = ["timestamp","from_bank","from_account","to_bank","to_account","amount_received","receiving_currency","amount_paid","payment_currency","payment_format","is_laundering"]
-
-def has_required_fields(transaction: dict[str,str]) -> bool:
+def has_required_fields(transaction: dict[str, str]) -> bool:
     for field in REQUIRED_FIELDS:
         if field not in transaction:
             return False
@@ -23,3 +30,11 @@ def has_required_fields(transaction: dict[str,str]) -> bool:
             return False
 
     return True
+
+
+def is_valid_transaction(transaction: dict[str, str]) -> bool:
+    return (
+        has_required_fields(transaction)
+        and is_valid_amount(transaction["amount_received"])
+        and is_valid_amount(transaction["amount_paid"])
+    )

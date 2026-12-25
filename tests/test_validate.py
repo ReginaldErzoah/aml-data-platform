@@ -1,4 +1,8 @@
-from aml_data_platform.validate import (has_required_fields,is_valid_amount, is_valid_transaction)
+from aml_data_platform.validate import (
+    has_required_fields,
+    is_valid_amount,
+    is_valid_transaction,
+)
 
 
 def test_is_valid_amount():
@@ -7,20 +11,6 @@ def test_is_valid_amount():
     assert is_valid_amount("-500.00") is True
     assert is_valid_amount("abc") is False
     assert is_valid_amount("") is False
-
-
-def test_is_valid_transaction():
-    valid_transaction = {"amount_received": "500.00", "amount_paid": "500.00"}
-    assert is_valid_transaction(valid_transaction) is True
-
-    invalid_paid_transaction = {"amount_received": "500.00", "amount_paid": "abc"}
-    assert is_valid_transaction(invalid_paid_transaction) is False
-
-    invalid_received_transaction = {"amount_received": "abc", "amount_paid": "500.00"}
-    assert is_valid_transaction(invalid_received_transaction) is False
-
-    both_invalid_transaction = {"amount_received": "abc", "amount_paid": "xyz"}
-    assert is_valid_transaction(both_invalid_transaction) is False
 
 
 def test_has_required_fields():
@@ -38,18 +28,45 @@ def test_has_required_fields():
         "is_laundering": "0",
     }
     assert has_required_fields(valid_fields) is True
-    
+
     invalid_fields = {
-            "timestamp": "2022/09/01 00:20",
-            "from_bank": " ",
-            "to_bank": "010",
-            "to_account": "8000F5340",
-            "amount_received": "3697.34",
-            "receiving_currency": "US Dollar",
-            "amount_paid": "3697.34",
-            "payment_currency": "US Dollar",
-            "payment_format": "Reinvestment",
-            "is_laundering": "0",
-        }
-    
+        "timestamp": "2022/09/01 00:20",
+        "from_bank": " ",
+        "to_bank": "010",
+        "to_account": "8000F5340",
+        "amount_received": "3697.34",
+        "receiving_currency": "US Dollar",
+        "amount_paid": "3697.34",
+        "payment_currency": "US Dollar",
+        "payment_format": "Reinvestment",
+        "is_laundering": "0",
+    }
+
     assert has_required_fields(invalid_fields) is False
+
+
+def test_is_valid_transaction():
+    valid_transaction = {
+        "timestamp": "2022/09/01 00:20",
+        "from_bank": "010",
+        "from_account": "8000EBD30",
+        "to_bank": "010",
+        "to_account": "8000F5340",
+        "amount_received": "500.00",
+        "receiving_currency": "US Dollar",
+        "amount_paid": "500.00",
+        "payment_currency": "US Dollar",
+        "payment_format": "Cheque",
+        "is_laundering": "0",
+    }
+
+    assert is_valid_transaction(valid_transaction) is True
+
+    invalid_paid_transaction = {"amount_received": "500.00", "amount_paid": "abc"}
+    assert is_valid_transaction(invalid_paid_transaction) is False
+
+    invalid_received_transaction = {"amount_received": "abc", "amount_paid": "500.00"}
+    assert is_valid_transaction(invalid_received_transaction) is False
+
+    both_invalid_transaction = {"amount_received": "abc", "amount_paid": "xyz"}
+    assert is_valid_transaction(both_invalid_transaction) is False
