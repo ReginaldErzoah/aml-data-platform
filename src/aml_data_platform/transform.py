@@ -1,6 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
+TEXT_FIELDS = ["receiving_currency","payment_currency","payment_format"]
 
 def transform_transaction(transaction: dict[str,str]) -> dict[str,object]:
     transformed: dict[str,object] = {key:value for key,value in transaction.items()}
@@ -12,5 +13,8 @@ def transform_transaction(transaction: dict[str,str]) -> dict[str,object]:
     transformed["amount_paid"] = Decimal(transaction["amount_paid"])
 
     transformed["is_laundering"] = int(transaction["is_laundering"])
+
+    for field in TEXT_FIELDS:
+        transformed[field] = transaction[field].strip()
 
     return transformed
