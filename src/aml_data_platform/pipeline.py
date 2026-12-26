@@ -107,39 +107,11 @@ def run_pipeline(
 
         output_directory = str(run_directory)
 
-        finished_at = datetime.now(timezone.utc)
-        duration = time.perf_counter() - start_time
-
-        metadata = {
-            "run_id": run_id,
-            "status": "success",
-            "started_at": started_at.isoformat(),
-            "finished_at": finished_at.isoformat(),
-            "duration_seconds": round(duration, 3),
-            "input_file": str(file_path),
-            "output_directory": output_directory,
-            "counts": counts.copy(),
-            "error": None,
-        }
-
-        metadata_path = write_run_metadata(metadata)
-
-        logger.info("Pipeline execution completed successfully.")
-        logger.info("Output directory: %s", output_directory)
-
-        for metric, value in counts.items():
-            logger.info("%s: %s", metric, value)
-
-        logger.info("Execution duration: %.2f seconds", duration)
-        logger.info("Run metadata saved to: %s", metadata_path)
-
-        return counts
-
     except Exception as error:
         finished_at = datetime.now(timezone.utc)
         duration = time.perf_counter() - start_time
 
-        metadata = {
+        failure_metadata = {
             "run_id": run_id,
             "status": "failed",
             "started_at": started_at.isoformat(),
@@ -160,10 +132,60 @@ def run_pipeline(
         )
 
         try:
-            metadata_path = write_run_metadata(metadata)
-            logger.info("Failure metadata saved to: %s", metadata_path)
+            metadata_path = write_run_metadata(
+                failure_metadata
+            )
+
+            logger.info(
+                "Failure metadata saved to: %s",
+                metadata_path,
+            )
 
         except Exception:
-            logger.exception("Could not save failure run metadata.")
+            logger.exception(
+                "Could not save failure run metadata."
+            )
 
         raise
+
+    finished_at = datetime.now(timezone.utc)
+    duration = time.perf_counter() - start_time
+
+    success_metadata = {
+        "run_id": run_id,
+        "status": "success",
+        "started_at": started_at.isoformat(),
+        "finished_at": finished_at.isoformat(),
+        "duration_seconds": round(duration, 3),
+        "input_file": str(file_path),
+        "output_directory": output_directory,
+        "counts": counts.copy(),
+        "error": None,
+    }
+
+    logger.info("Data processing and publication completed.")
+    logger.info("Output directory: %s", output_directory)
+
+    for metric, value in counts.items():
+        logger.info("%s: %s", metric, value)
+
+    logger.info("Execution duration: %.2f seconds", duration)
+
+    try:
+        metadata_path = write_run_metadata(
+            success_metadata
+        )
+
+        logger.info(
+            "Run metadata saved to: %s",
+            metadata_path,
+        )
+
+    except Exception:
+        logger.exception(
+            "Data processing succeeded, but success metadata "
+            "could not be saved. Run ID: %s",
+            run_id,
+        )
+
+    return counts
