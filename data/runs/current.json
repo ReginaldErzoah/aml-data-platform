@@ -1,0 +1,7 @@
+{
+    "run_id": "9aca025ac4b94ab89831ac865b21886f",
+    "processed_file": "transactions.parquet",
+    "rejected_file": "rejected_transactions.parquet",
+    "records_processed": 2,
+    "records_rejected": 1
+}

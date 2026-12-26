@@ -1,3 +1,4 @@
+
 from pathlib import Path
 
 import duckdb
@@ -10,15 +11,20 @@ def get_analytics_connection(
 ) -> duckdb.DuckDBPyConnection:
     """
     Create a DuckDB connection to the latest published datasets.
-
-    The Parquet files are queried directly without copying
-    transaction records into DuckDB tables.
     """
 
     publication = verify_published_run(output_root)
 
-    processed_file = publication["processed_file"]
-    rejected_file = publication["rejected_file"]
+    processed_file = str(
+        Path(str(publication["processed_file"])).resolve()
+    ).replace("\\", "/")
+
+    rejected_file = str(
+        Path(str(publication["rejected_file"])).resolve()
+    ).replace("\\", "/")
+
+    processed_file = processed_file.replace("'", "''")
+    rejected_file = rejected_file.replace("'", "''")
 
     database_path = Path("data/analytics.duckdb")
     database_path.parent.mkdir(
@@ -32,21 +38,19 @@ def get_analytics_connection(
 
     try:
         connection.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW processed_transactions AS
             SELECT *
-            FROM read_parquet(?)
-            """,
-            [processed_file],
+            FROM read_parquet('{processed_file}')
+            """
         )
 
         connection.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW rejected_transactions AS
             SELECT *
-            FROM read_parquet(?)
-            """,
-            [rejected_file],
+            FROM read_parquet('{rejected_file}')
+            """
         )
 
     except Exception:
