@@ -1,4 +1,4 @@
-import datetime
+from datetime import datetime
 
 from aml_data_platform.transform import transform_transaction
 
@@ -11,5 +11,5 @@ def test_transform_timestamp():
     }
 
     transformed = transform_transaction(transaction)
-    assert transformed["timestamp"] == datetime.datetime(2022,9,1,0,20)
+    assert transformed["timestamp"] == datetime(2022,9,1,0,20)
     assert transaction["timestamp"] == "2022/09/01 00:20"
