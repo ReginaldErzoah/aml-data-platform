@@ -1,13 +1,15 @@
-
 import logging
 import time
+import uuid
 from collections.abc import Iterable, Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 
 from aml_data_platform.extract import extract_transactions
 from aml_data_platform.validate import get_validation_errors
 from aml_data_platform.transform import transform_transaction
 from aml_data_platform.parquet_writer import write_transaction_outputs
+from aml_data_platform.run_metadata import write_run_metadata
 
 
 logger = logging.getLogger(__name__)
@@ -61,18 +63,14 @@ def run_pipeline(
     file_path: Path,
 ) -> dict[str, int]:
 
+    run_id = uuid.uuid4().hex
+
     start_time = time.perf_counter()
+    started_at = datetime.now(timezone.utc)
 
     logger.info("Pipeline execution started.")
+    logger.info("Run ID: %s", run_id)
     logger.info("Input dataset: %s", file_path)
-
-    if not file_path.is_file():
-        logger.error("Dataset not found: %s", file_path)
-        raise FileNotFoundError(
-            f"Dataset not found: {file_path}"
-        )
-
-    output_root = Path("data/runs")
 
     counts = {
         "records_extracted": 0,
@@ -82,7 +80,14 @@ def run_pipeline(
         "records_loaded_rejected": 0,
     }
 
+    output_directory = None
+
     try:
+        if not file_path.is_file():
+            raise FileNotFoundError(
+                f"Dataset not found: {file_path}"
+            )
+
         transactions = extract_transactions(file_path)
 
         classified_transactions = iter_transaction_records(
@@ -96,28 +101,69 @@ def run_pipeline(
             run_directory,
         ) = write_transaction_outputs(
             records=classified_transactions,
-            output_root=output_root,
+            output_root=Path("data/runs"),
             batch_size=BATCH_SIZE,
         )
 
+        output_directory = str(run_directory)
+
+        finished_at = datetime.now(timezone.utc)
         duration = time.perf_counter() - start_time
 
+        metadata = {
+            "run_id": run_id,
+            "status": "success",
+            "started_at": started_at.isoformat(),
+            "finished_at": finished_at.isoformat(),
+            "duration_seconds": round(duration, 3),
+            "input_file": str(file_path),
+            "output_directory": output_directory,
+            "counts": counts.copy(),
+            "error": None,
+        }
+
+        metadata_path = write_run_metadata(metadata)
+
         logger.info("Pipeline execution completed successfully.")
-        logger.info("Output directory: %s", run_directory)
+        logger.info("Output directory: %s", output_directory)
 
         for metric, value in counts.items():
             logger.info("%s: %s", metric, value)
 
         logger.info("Execution duration: %.2f seconds", duration)
+        logger.info("Run metadata saved to: %s", metadata_path)
 
         return counts
 
-    except Exception:
+    except Exception as error:
+        finished_at = datetime.now(timezone.utc)
         duration = time.perf_counter() - start_time
+
+        metadata = {
+            "run_id": run_id,
+            "status": "failed",
+            "started_at": started_at.isoformat(),
+            "finished_at": finished_at.isoformat(),
+            "duration_seconds": round(duration, 3),
+            "input_file": str(file_path),
+            "output_directory": output_directory,
+            "counts": counts.copy(),
+            "error": {
+                "type": type(error).__name__,
+                "message": str(error),
+            },
+        }
 
         logger.exception(
             "Pipeline execution failed after %.2f seconds.",
             duration,
         )
+
+        try:
+            metadata_path = write_run_metadata(metadata)
+            logger.info("Failure metadata saved to: %s", metadata_path)
+
+        except Exception:
+            logger.exception("Could not save failure run metadata.")
 
         raise
