@@ -2,7 +2,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from aml_data_platform.extract import extract_transactions
-from aml_data_platform.validate import is_valid_transaction
+from aml_data_platform.validate import get_validation_errors
 from aml_data_platform.transform import transform_transaction
 from aml_data_platform.parquet_writer import write_transaction_outputs
 
@@ -26,13 +26,15 @@ def iter_transaction_records(
     ):
         counts["records_extracted"] += 1
 
-        if not is_valid_transaction(transaction):
+        validation_errors = get_validation_errors(transaction)
+
+        if validation_errors:
             counts["records_rejected"] += 1
 
             rejected_record = {
                 "source_row_number": source_row_number,
                 **transaction,
-                "rejection_reason": "Failed transaction validation",
+                "rejection_reason": "; ".join(validation_errors),
             }
 
             yield None, rejected_record
