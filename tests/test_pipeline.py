@@ -1,6 +1,8 @@
 import csv
+import json
 
 import pyarrow.parquet as pq
+import pytest
 
 from aml_data_platform.pipeline import run_pipeline
 
@@ -75,7 +77,6 @@ def create_test_csv(file_path):
         writer.writerows(rows)
 
 
-
 def test_run_pipeline(tmp_path, monkeypatch):
     """Test the complete pipeline with valid and invalid records."""
 
@@ -95,32 +96,55 @@ def test_run_pipeline(tmp_path, monkeypatch):
         "records_loaded_rejected": 1,
     }
 
-    # Read processed output.
-    processed_path = (
-        tmp_path / "data" / "processed" / "transactions.parquet"
+    # Read the publication manifest.
+    output_root = tmp_path / "data" / "runs"
+    manifest_path = output_root / "current.json"
+
+    assert manifest_path.is_file()
+
+    manifest = json.loads(
+        manifest_path.read_text(encoding="utf-8")
     )
 
-    processed_records = pq.read_table(processed_path).to_pylist()
+    assert manifest["records_processed"] == 2
+    assert manifest["records_rejected"] == 1
+
+    # Locate the output files using the manifest.
+    run_directory = output_root / manifest["run_id"]
+
+    processed_path = (
+        run_directory / manifest["processed_file"]
+    )
+
+    rejected_path = (
+        run_directory / manifest["rejected_file"]
+    )
+
+    assert processed_path.is_file()
+    assert rejected_path.is_file()
+
+    # Read processed output.
+    processed_records = pq.read_table(
+        processed_path
+    ).to_pylist()
 
     assert len(processed_records) == 2
     assert processed_records[0]["source_row_number"] == 1
     assert processed_records[1]["source_row_number"] == 2
 
     # Read rejected output.
-    rejected_path = (
-        tmp_path / "data" / "rejected" / "rejected_transactions.parquet"
-    )
-
-    rejected_records = pq.read_table(rejected_path).to_pylist()
+    rejected_records = pq.read_table(
+        rejected_path
+    ).to_pylist()
 
     assert len(rejected_records) == 1
     assert rejected_records[0]["source_row_number"] == 3
     assert rejected_records[0]["amount_received"] == "invalid"
+
     assert (
         rejected_records[0]["rejection_reason"]
         == "Invalid amount_received"
     )
-
 
 
 def test_run_pipeline_file_not_found(tmp_path):
@@ -128,8 +152,5 @@ def test_run_pipeline_file_not_found(tmp_path):
 
     missing_file = tmp_path / "missing.csv"
 
-    try:
+    with pytest.raises(FileNotFoundError):
         run_pipeline(missing_file)
-        assert False, "Expected FileNotFoundError"
-    except FileNotFoundError:
-        pass
