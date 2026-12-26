@@ -9,7 +9,10 @@ def test_transform_timestamp():
     "from_bank": "010",
     "amount_received": "3697.34",
     "amount_paid": "3697.34",
-    "is_laundering": "1"
+    "is_laundering": "1",
+    "receiving_currency": " US Dollar ",
+    "payment_currency": " US Dollar ",
+    "payment_format": " Cheque ",
     }
 
     transformed = transform_transaction(transaction)
@@ -25,3 +28,8 @@ def test_transform_timestamp():
     assert transformed["is_laundering"] == 1
     assert isinstance(transformed["is_laundering"],int)
     assert transaction["is_laundering"] == "1"
+
+    assert transformed["receiving_currency"] == "US Dollar"
+    assert transformed["payment_currency"] == "US Dollar"
+    assert transformed["payment_format"] == "Cheque"
+    assert transaction["payment_format"] == " Cheque "
