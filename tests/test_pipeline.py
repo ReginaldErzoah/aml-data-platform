@@ -271,7 +271,8 @@ def test_pipeline_records_failure_when_parquet_writing_fails(
 
     monkeypatch.chdir(tmp_path)
 
-    def fail_parquet_write(*args, **kwargs):
+    def fail_parquet_write(records, **kwargs):
+        list(records)
         raise OSError("Parquet storage unavailable")
 
     monkeypatch.setattr(
