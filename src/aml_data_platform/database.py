@@ -30,4 +30,6 @@ def get_connection():
         dbname=DB_NAME,
         user=DB_USER,
         password=DB_PASSWORD
+        sslmode="require",
+        connect_timeout=10,
     )
