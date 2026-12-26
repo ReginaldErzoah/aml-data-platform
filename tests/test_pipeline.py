@@ -75,25 +75,18 @@ def create_test_csv(file_path):
         writer.writerows(rows)
 
 
+
 def test_run_pipeline(tmp_path, monkeypatch):
     """Test the complete pipeline with valid and invalid records."""
 
     input_path = tmp_path / "transactions.csv"
-
-    processed_path = tmp_path / "processed" / "transactions.parquet"
-    rejected_path = tmp_path / "rejected" / "rejected_transactions.parquet"
-
     create_test_csv(input_path)
 
-    monkeypatch.setattr(
-        "aml_data_platform.pipeline.Path",
-        lambda path: tmp_path / path if path == "data/processed" or path == "data/rejected" else __import__("pathlib").Path(path),
-    )
+    # Run the pipeline from the temporary directory.
+    monkeypatch.chdir(tmp_path)
 
-    # Run the pipeline.
     counts = run_pipeline(input_path)
 
-    # Verify pipeline counts.
     assert counts == {
         "records_extracted": 3,
         "records_validated": 2,
@@ -102,24 +95,32 @@ def test_run_pipeline(tmp_path, monkeypatch):
         "records_loaded_rejected": 1,
     }
 
-    # Verify processed output.
-    processed_records = pq.read_table(
-        processed_path
-    ).to_pylist()
+    # Read processed output.
+    processed_path = (
+        tmp_path / "data" / "processed" / "transactions.parquet"
+    )
+
+    processed_records = pq.read_table(processed_path).to_pylist()
 
     assert len(processed_records) == 2
     assert processed_records[0]["source_row_number"] == 1
     assert processed_records[1]["source_row_number"] == 2
 
-    # Verify rejected output.
-    rejected_records = pq.read_table(
-        rejected_path
-    ).to_pylist()
+    # Read rejected output.
+    rejected_path = (
+        tmp_path / "data" / "rejected" / "rejected_transactions.parquet"
+    )
+
+    rejected_records = pq.read_table(rejected_path).to_pylist()
 
     assert len(rejected_records) == 1
     assert rejected_records[0]["source_row_number"] == 3
     assert rejected_records[0]["amount_received"] == "invalid"
-    assert rejected_records[0]["rejection_reason"] == "Invalid amount_received"
+    assert (
+        rejected_records[0]["rejection_reason"]
+        == "Invalid amount_received"
+    )
+
 
 
 def test_run_pipeline_file_not_found(tmp_path):
