@@ -9,6 +9,7 @@ def test_transform_timestamp():
     "from_bank": "010",
     "amount_received": "3697.34",
     "amount_paid": "3697.34",
+    "is_laundering": "1"
     }
 
     transformed = transform_transaction(transaction)
@@ -20,3 +21,7 @@ def test_transform_timestamp():
     assert transformed["amount_paid"] == Decimal("3697.34")
     assert transaction["amount_received"] == "3697.34"
     assert transaction["amount_paid"] == "3697.34"
+
+    assert transformed["is_laundering"] == 1
+    assert isinstance(transformed["is_laundering"],int)
+    assert transaction["is_laundering"] == "1"
