@@ -1,6 +1,10 @@
-from pathlib import Path
 from collections.abc import Iterable
+from pathlib import Path
+import json
+import os
+import shutil
 import tempfile
+import uuid
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -89,7 +93,6 @@ def write_parquet(
     return records_written
 
 
-
 def write_transaction_outputs(
     records: Iterable[
         tuple[
@@ -97,16 +100,14 @@ def write_transaction_outputs(
             dict[str, object] | None,
         ]
     ],
-    processed_path: Path,
-    rejected_path: Path,
+    output_root: Path,
     batch_size: int = 10_000,
-) -> tuple[int, int]:
+) -> tuple[int, int, Path]:
 
     if batch_size <= 0:
         raise ValueError("batch_size must be greater than zero.")
 
-    processed_path.parent.mkdir(parents=True, exist_ok=True)
-    rejected_path.parent.mkdir(parents=True, exist_ok=True)
+    output_root.mkdir(parents=True, exist_ok=True)
 
     processed_written = 0
     rejected_written = 0
@@ -114,20 +115,25 @@ def write_transaction_outputs(
     processed_batch = []
     rejected_batch = []
 
-    # Create temporary files in the same directories as the outputs.
-    temporary_paths = []
+    run_id = uuid.uuid4().hex
+
+    # Create a temporary directory inside output_root.
+    # This keeps staging and final outputs on the same filesystem.
+    staging_dir = Path(
+        tempfile.mkdtemp(
+            prefix=".staging-",
+            dir=output_root,
+        )
+    )
+
+    final_run_dir = output_root / run_id
+    manifest_temp = None
 
     try:
-        for output_path in (processed_path, rejected_path):
-            with tempfile.NamedTemporaryFile(
-                dir=output_path.parent,
-                suffix=".tmp",
-                delete=False,
-            ) as temporary_file:
-                temporary_paths.append(Path(temporary_file.name))
+        processed_temp = staging_dir / "transactions.parquet"
+        rejected_temp = staging_dir / "rejected_transactions.parquet"
 
-        processed_temp, rejected_temp = temporary_paths
-
+        # Write both Parquet files in the staging directory.
         with (
             pq.ParquetWriter(
                 processed_temp,
@@ -149,6 +155,7 @@ def write_transaction_outputs(
                 if rejected_record is not None:
                     rejected_batch.append(rejected_record)
 
+                # Write processed records in batches.
                 if len(processed_batch) >= batch_size:
                     table = pa.Table.from_pylist(
                         processed_batch,
@@ -159,6 +166,7 @@ def write_transaction_outputs(
                     processed_written += len(processed_batch)
                     processed_batch.clear()
 
+                # Write rejected records in batches.
                 if len(rejected_batch) >= batch_size:
                     table = pa.Table.from_pylist(
                         rejected_batch,
@@ -169,6 +177,7 @@ def write_transaction_outputs(
                     rejected_written += len(rejected_batch)
                     rejected_batch.clear()
 
+            # Write remaining processed records.
             if processed_batch:
                 table = pa.Table.from_pylist(
                     processed_batch,
@@ -178,6 +187,7 @@ def write_transaction_outputs(
                 processed_writer.write_table(table)
                 processed_written += len(processed_batch)
 
+            # Write remaining rejected records.
             if rejected_batch:
                 table = pa.Table.from_pylist(
                     rejected_batch,
@@ -187,16 +197,62 @@ def write_transaction_outputs(
                 rejected_writer.write_table(table)
                 rejected_written += len(rejected_batch)
 
-        # Both temporary files are now closed successfully.
-        # Replace the final outputs.
-        processed_temp.replace(processed_path)
-        rejected_temp.replace(rejected_path)
+        # Both writers have closed successfully.
+        # Publish the complete run directory.
+        staging_dir.replace(final_run_dir)
+
+        # Prepare the manifest for this successful run.
+        manifest = {
+            "run_id": run_id,
+            "processed_file": "transactions.parquet",
+            "rejected_file": "rejected_transactions.parquet",
+            "records_processed": processed_written,
+            "records_rejected": rejected_written,
+        }
+
+        manifest_path = output_root / "current.json"
+
+        # Write the manifest to a temporary file.
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=output_root,
+            prefix=".manifest-",
+            suffix=".tmp",
+            delete=False,
+        ) as manifest_file:
+
+            manifest_temp = Path(manifest_file.name)
+
+            json.dump(
+                manifest,
+                manifest_file,
+                indent=4,
+            )
+
+            manifest_file.flush()
+            os.fsync(manifest_file.fileno())
+
+        # Atomically publish the new manifest.
+        os.replace(
+            manifest_temp,
+            manifest_path,
+        )
+
+        return (
+            processed_written,
+            rejected_written,
+            final_run_dir,
+        )
 
     except Exception:
-        # Remove temporary files if processing or writing fails.
-        for temporary_path in temporary_paths:
-            temporary_path.unlink(missing_ok=True)
+
+        # Remove incomplete staging output.
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir)
+
+        # Remove an unpublished temporary manifest.
+        if manifest_temp is not None:
+            manifest_temp.unlink(missing_ok=True)
 
         raise
-
-    return processed_written, rejected_written
