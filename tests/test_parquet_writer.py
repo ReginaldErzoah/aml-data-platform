@@ -1,14 +1,19 @@
 from datetime import datetime
 from decimal import Decimal
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 
-from aml_data_platform.parquet_writer import write_parquet
+from aml_data_platform.parquet_writer import (
+    write_parquet,
+    TRANSACTION_SCHEMA,
+)
 
 
 def test_write_parquet(tmp_path):
     records = [
         {
+            "source_row_number": 1,
             "timestamp": datetime(2022, 9, 1, 0, 20),
             "from_bank": "20",
             "from_account": "123456",
@@ -22,6 +27,7 @@ def test_write_parquet(tmp_path):
             "is_laundering": 0,
         },
         {
+            "source_row_number": 2,
             "timestamp": datetime(2022, 9, 1, 0, 21),
             "from_bank": "20",
             "from_account": "223456",
@@ -49,11 +55,16 @@ def test_write_parquet(tmp_path):
     table = pq.read_table(output_path)
 
     assert table.num_rows == 2
-    assert table.schema.field("amount_received").type == __import__(
-        "pyarrow"
-    ).decimal128(18, 2)
+    assert table.schema.equals(TRANSACTION_SCHEMA)
+
+    assert (
+        table.schema.field("amount_received").type
+        == pa.decimal128(18, 2)
+    )
 
     loaded_records = table.to_pylist()
 
+    assert loaded_records[0]["source_row_number"] == 1
     assert loaded_records[0]["amount_received"] == Decimal("3697.34")
+    assert loaded_records[1]["source_row_number"] == 2
     assert loaded_records[1]["is_laundering"] == 1
