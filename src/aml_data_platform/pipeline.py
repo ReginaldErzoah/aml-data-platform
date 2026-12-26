@@ -1,3 +1,4 @@
+
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -61,13 +62,7 @@ def run_pipeline(
             f"Dataset not found: {file_path}"
         )
 
-    processed_path = (
-        Path("data/processed") / "transactions.parquet"
-    )
-
-    rejected_path = (
-        Path("data/rejected") / "rejected_transactions.parquet"
-    )
+    output_root = Path("data/runs")
 
     counts = {
         "records_extracted": 0,
@@ -87,10 +82,10 @@ def run_pipeline(
     (
         counts["records_loaded_processed"],
         counts["records_loaded_rejected"],
+        run_directory,
     ) = write_transaction_outputs(
         records=classified_transactions,
-        processed_path=processed_path,
-        rejected_path=rejected_path,
+        output_root=output_root,
         batch_size=BATCH_SIZE,
     )
 
