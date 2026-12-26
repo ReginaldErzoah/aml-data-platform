@@ -135,6 +135,9 @@ def run_pipeline(
         connection.commit()
 
         try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '30min'")
+                
             # Extract and load original records.
             transactions = extract_transactions(file_path)
 
