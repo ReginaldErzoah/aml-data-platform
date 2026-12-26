@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import uuid
 
 import pyarrow as pa
@@ -43,6 +44,145 @@ REJECTED_SCHEMA = pa.schema([
     pa.field("is_laundering", pa.string()),
     pa.field("rejection_reason", pa.string()),
 ])
+
+
+# Only clean staging directories older than 24 hours.
+STAGING_RETENTION_SECONDS = 24 * 60 * 60
+
+
+def cleanup_abandoned_staging_dirs(
+    output_root: Path,
+    retention_seconds: int = STAGING_RETENTION_SECONDS,
+) -> int:
+    """
+    Remove abandoned staging directories older than the retention period.
+
+    Completed run directories and the current manifest are preserved.
+    """
+
+    if retention_seconds < 0:
+        raise ValueError(
+            "retention_seconds cannot be negative."
+        )
+
+    if not output_root.exists():
+        return 0
+
+    current_time = time.time()
+    removed_count = 0
+
+    for staging_dir in output_root.glob(".staging-*"):
+
+        if not staging_dir.is_dir() or staging_dir.is_symlink():
+            continue
+
+        try:
+            age_seconds = (
+                current_time - staging_dir.stat().st_mtime
+            )
+
+            if age_seconds < retention_seconds:
+                continue
+
+            shutil.rmtree(staging_dir)
+            removed_count += 1
+
+        except FileNotFoundError:
+            # Another process may have removed the directory.
+            continue
+
+    return removed_count
+
+
+
+
+def verify_published_run(
+    output_root: Path,
+) -> dict[str, object]:
+    """
+    Verify that the currently published run is complete and readable.
+
+    Checks:
+    - The publication manifest exists and is valid.
+    - Both Parquet files exist.
+    - Both Parquet files can be read.
+    - Their actual record counts match the manifest.
+    """
+
+    manifest_path = output_root / "current.json"
+
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Publication manifest not found: {manifest_path}"
+        )
+
+    with manifest_path.open(
+        "r",
+        encoding="utf-8",
+    ) as file:
+        manifest = json.load(file)
+
+    required_fields = {
+        "run_id",
+        "processed_file",
+        "rejected_file",
+        "records_processed",
+        "records_rejected",
+    }
+
+    if not isinstance(manifest, dict) or not required_fields.issubset(manifest):
+        raise ValueError("Publication manifest has an invalid structure.")
+
+    run_id = manifest["run_id"]
+
+    if (
+        not isinstance(run_id, str)
+        or not run_id
+        or Path(run_id).name != run_id
+        or run_id in {".", ".."}
+    ):
+        raise ValueError("Invalid run ID in publication manifest.")
+
+    run_directory = output_root / run_id
+
+    processed_path = run_directory / manifest["processed_file"]
+    rejected_path = run_directory / manifest["rejected_file"]
+
+    # Ensure manifest paths cannot escape the run directory.
+    for path in (processed_path, rejected_path):
+        if path.resolve().parent != run_directory.resolve():
+            raise ValueError("Invalid Parquet file path in manifest.")
+
+    for path in (processed_path, rejected_path):
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Published Parquet file not found: {path}"
+            )
+
+    processed_table = pq.read_table(processed_path)
+    rejected_table = pq.read_table(rejected_path)
+
+    actual_processed = processed_table.num_rows
+    actual_rejected = rejected_table.num_rows
+
+    if actual_processed != manifest["records_processed"]:
+        raise ValueError(
+            "Processed record count does not match the manifest."
+        )
+
+    if actual_rejected != manifest["records_rejected"]:
+        raise ValueError(
+            "Rejected record count does not match the manifest."
+        )
+
+    return {
+        "run_id": run_id,
+        "status": "verified",
+        "records_processed": actual_processed,
+        "records_rejected": actual_rejected,
+        "processed_file": str(processed_path),
+        "rejected_file": str(rejected_path),
+    }
 
 
 def write_parquet(
@@ -109,6 +249,17 @@ def write_transaction_outputs(
 
     output_root.mkdir(parents=True, exist_ok=True)
 
+    # Recover from abandoned executions before starting a new run.
+    removed_staging_dirs = cleanup_abandoned_staging_dirs(
+        output_root
+    )
+
+    if removed_staging_dirs:
+        print(
+            f"Recovered {removed_staging_dirs} abandoned "
+            "staging director(ies)."
+        )
+
     processed_written = 0
     rejected_written = 0
 
@@ -117,8 +268,7 @@ def write_transaction_outputs(
 
     run_id = uuid.uuid4().hex
 
-    # Create a temporary directory inside output_root.
-    # This keeps staging and final outputs on the same filesystem.
+    # Create a temporary directory on the same filesystem.
     staging_dir = Path(
         tempfile.mkdtemp(
             prefix=".staging-",
@@ -155,7 +305,6 @@ def write_transaction_outputs(
                 if rejected_record is not None:
                     rejected_batch.append(rejected_record)
 
-                # Write processed records in batches.
                 if len(processed_batch) >= batch_size:
                     table = pa.Table.from_pylist(
                         processed_batch,
@@ -166,7 +315,6 @@ def write_transaction_outputs(
                     processed_written += len(processed_batch)
                     processed_batch.clear()
 
-                # Write rejected records in batches.
                 if len(rejected_batch) >= batch_size:
                     table = pa.Table.from_pylist(
                         rejected_batch,
@@ -197,11 +345,10 @@ def write_transaction_outputs(
                 rejected_writer.write_table(table)
                 rejected_written += len(rejected_batch)
 
-        # Both writers have closed successfully.
+        # Both Parquet writers have closed successfully.
         # Publish the complete run directory.
         staging_dir.replace(final_run_dir)
 
-        # Prepare the manifest for this successful run.
         manifest = {
             "run_id": run_id,
             "processed_file": "transactions.parquet",
