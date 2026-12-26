@@ -1,4 +1,6 @@
 
+import logging
+import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -7,6 +9,8 @@ from aml_data_platform.validate import get_validation_errors
 from aml_data_platform.transform import transform_transaction
 from aml_data_platform.parquet_writer import write_transaction_outputs
 
+
+logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 10_000
 
@@ -57,7 +61,13 @@ def run_pipeline(
     file_path: Path,
 ) -> dict[str, int]:
 
+    start_time = time.perf_counter()
+
+    logger.info("Pipeline execution started.")
+    logger.info("Input dataset: %s", file_path)
+
     if not file_path.is_file():
+        logger.error("Dataset not found: %s", file_path)
         raise FileNotFoundError(
             f"Dataset not found: {file_path}"
         )
@@ -72,21 +82,42 @@ def run_pipeline(
         "records_loaded_rejected": 0,
     }
 
-    transactions = extract_transactions(file_path)
+    try:
+        transactions = extract_transactions(file_path)
 
-    classified_transactions = iter_transaction_records(
-        transactions=transactions,
-        counts=counts,
-    )
+        classified_transactions = iter_transaction_records(
+            transactions=transactions,
+            counts=counts,
+        )
 
-    (
-        counts["records_loaded_processed"],
-        counts["records_loaded_rejected"],
-        run_directory,
-    ) = write_transaction_outputs(
-        records=classified_transactions,
-        output_root=output_root,
-        batch_size=BATCH_SIZE,
-    )
+        (
+            counts["records_loaded_processed"],
+            counts["records_loaded_rejected"],
+            run_directory,
+        ) = write_transaction_outputs(
+            records=classified_transactions,
+            output_root=output_root,
+            batch_size=BATCH_SIZE,
+        )
 
-    return counts
+        duration = time.perf_counter() - start_time
+
+        logger.info("Pipeline execution completed successfully.")
+        logger.info("Output directory: %s", run_directory)
+
+        for metric, value in counts.items():
+            logger.info("%s: %s", metric, value)
+
+        logger.info("Execution duration: %.2f seconds", duration)
+
+        return counts
+
+    except Exception:
+        duration = time.perf_counter() - start_time
+
+        logger.exception(
+            "Pipeline execution failed after %.2f seconds.",
+            duration,
+        )
+
+        raise
