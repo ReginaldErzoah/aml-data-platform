@@ -52,3 +52,7 @@ def create_ingestion_batch(source_file_id:int, connection:psycopg.Connection) ->
         if result is None:
             raise RuntimeError("Failed to create ingestion batch.")
         return result[0]
+
+
+def load_raw_transactions():
+    pass
