@@ -1,12 +1,15 @@
 from datetime import datetime
 from decimal import Decimal
 
-TEXT_FIELDS = ["receiving_currency","payment_currency","payment_format"]
+TEXT_FIELDS = ["receiving_currency", "payment_currency", "payment_format"]
 
-def transform_transaction(transaction: dict[str,str]) -> dict[str,object]:
-    transformed: dict[str,object] = {key:value for key,value in transaction.items()}
 
-    transformed["timestamp"] = datetime.strptime(transaction["timestamp"],"%Y/%m/%d %H:%M")
+def transform_transaction(transaction: dict[str, str]) -> dict[str, object]:
+    transformed: dict[str, object] = {key: value for key, value in transaction.items()}
+
+    transformed["timestamp"] = datetime.strptime(
+        transaction["timestamp"], "%Y/%m/%d %H:%M"
+    )
 
     transformed["amount_received"] = Decimal(transaction["amount_received"])
 
