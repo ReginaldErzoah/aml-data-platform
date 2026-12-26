@@ -136,13 +136,14 @@ def load_raw_transactions(
     return records_loaded
 
 
+
 def load_processed_transactions(
-    transactions: Iterable[dict[str, object]],
-    raw_transaction_ids: Iterable[int],
+    records: Iterable[tuple[int, dict[str, object], int]],
     source_file_id: int,
     batch_id: int,
     connection: psycopg.Connection,
 ) -> int:
+
     query = """
         INSERT INTO processed.transactions (
             raw_transaction_id,
@@ -171,17 +172,14 @@ def load_processed_transactions(
     records_loaded = 0
 
     with connection.cursor() as cursor:
-        for row_number, (transaction, raw_id) in enumerate(
-            zip(transactions, raw_transaction_ids, strict=True),
-            start=2,
-        ):
+        for source_row_number, transaction, raw_id in records:
             cursor.execute(
                 query,
                 (
                     raw_id,
                     source_file_id,
                     batch_id,
-                    row_number,
+                    source_row_number,
                     transaction["timestamp"],
                     transaction["from_bank"],
                     transaction["from_account"],
