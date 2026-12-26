@@ -1,3 +1,4 @@
+
 from pathlib import Path
 
 from aml_data_platform.pipeline import run_pipeline
@@ -8,7 +9,7 @@ from aml_data_platform.logging_config import configure_logging
 def main():
     configure_logging()
 
-    file_path = Path("data/raw/pipeline_test.csv")
+    file_path = Path("data/raw/HI-Small_Trans.csv")
     output_root = Path("data/runs")
 
     counts = run_pipeline(file_path)

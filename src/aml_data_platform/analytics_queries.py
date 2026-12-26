@@ -39,11 +39,43 @@ def analyse_transactions_by_currency(connection):
         print(f"Maximum amount: {maximum_amount}")
 
 
+def analyse_laundering_activity(connection):
+    result = connection.execute(
+        """
+        SELECT
+            is_laundering,
+            COUNT(*) AS transaction_count,
+            SUM(amount_paid) AS total_amount,
+            AVG(amount_paid) AS average_amount
+        FROM processed_transactions
+        GROUP BY is_laundering
+        ORDER BY is_laundering
+        """
+    ).fetchall()
+
+    print("\nLaundering Activity Analysis:")
+    print("-" * 65)
+
+    for row in result:
+        label, count, total, average = row
+
+        classification = (
+            "Flagged" if label == 1 else "Not flagged"
+        )
+
+        print(f"\nClassification: {classification}")
+        print(f"Transaction count: {count}")
+        print(f"Total amount: {total}")
+        print(f"Average amount: {average}")
+
+
 def main():
     connection = get_analytics_connection()
 
     try:
         analyse_transactions_by_currency(connection)
+        analyse_laundering_activity(connection)
+
     finally:
         connection.close()
 
