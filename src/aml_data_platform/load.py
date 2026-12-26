@@ -35,3 +35,7 @@ def register_source_file(file_name:str, file_format:str,file_size_bytes:int,chec
             raise RuntimeError("Source file could not be registered or retrieved.")
 
         return result[0]
+
+
+def create_ingestion_batch():
+    pass
