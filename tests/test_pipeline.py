@@ -1,5 +1,6 @@
 import csv
 import json
+from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
@@ -154,7 +155,12 @@ def test_run_pipeline(tmp_path, monkeypatch):
     assert metadata["status"] == "success"
     assert metadata["run_id"] == metadata_files[0].stem.removeprefix("run_")
     assert metadata["input_file"] == str(input_path)
-    assert metadata["output_directory"] == str(run_directory)
+
+    assert (
+        Path(metadata["output_directory"]).resolve()
+        == run_directory.resolve()
+    )
+
     assert metadata["counts"] == counts
     assert metadata["error"] is None
     assert metadata["duration_seconds"] >= 0
@@ -172,7 +178,7 @@ def test_run_pipeline_file_not_found(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         run_pipeline(missing_file)
 
-    # A failed execution should still produce metadata.
+    # Verify that failure metadata was created.
     metadata_files = list(
         (tmp_path / "logs" / "runs").glob("run_*.json")
     )
