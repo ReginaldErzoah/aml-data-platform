@@ -11,4 +11,6 @@ def transform_transaction(transaction: dict[str,str]) -> dict[str,object]:
 
     transformed["amount_paid"] = Decimal(transaction["amount_paid"])
 
+    transformed["is_laundering"] = int(transaction["is_laundering"])
+
     return transformed
