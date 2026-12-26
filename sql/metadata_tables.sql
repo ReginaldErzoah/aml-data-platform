@@ -44,3 +44,23 @@ CREATE TABLE IF NOT EXISTS metadata.ingestion_batches (
             AND records_loaded_processed >= 0
         )
 );
+
+
+CREATE TABLE IF NOT EXISTS metadata.pipeline_runs (
+    run_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+
+    batch_id BIGINT NOT NULL
+        REFERENCES metadata.ingestion_batches(batch_id),
+
+    pipeline_name TEXT NOT NULL,
+    pipeline_version TEXT,
+
+    started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMPTZ,
+
+    status TEXT NOT NULL DEFAULT 'running',
+    error_message TEXT,
+
+    CONSTRAINT valid_run_status
+        CHECK (status IN ('running', 'completed', 'failed'))
+);
