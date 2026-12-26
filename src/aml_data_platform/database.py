@@ -19,7 +19,7 @@ def get_connection():
         "SUPABASE_DB_PASSWORD": DB_PASSWORD,
         }
 
-    missing_values = [name for name,value in required_values.items()]
+    missing_values = [name for name,value in required_values.items()if not value]
 
     if missing_values:
         raise ValueError(f"Missing required database settings: {','.join(missing_values)}")
@@ -29,7 +29,7 @@ def get_connection():
         port=DB_PORT,
         dbname=DB_NAME,
         user=DB_USER,
-        password=DB_PASSWORD
+        password=DB_PASSWORD,
         sslmode="require",
         connect_timeout=10,
     )
