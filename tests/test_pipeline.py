@@ -83,7 +83,6 @@ def test_run_pipeline(tmp_path, monkeypatch):
     input_path = tmp_path / "transactions.csv"
     create_test_csv(input_path)
 
-    # Run the pipeline from the temporary directory.
     monkeypatch.chdir(tmp_path)
 
     counts = run_pipeline(input_path)
@@ -109,21 +108,16 @@ def test_run_pipeline(tmp_path, monkeypatch):
     assert manifest["records_processed"] == 2
     assert manifest["records_rejected"] == 1
 
-    # Locate the output files using the manifest.
+    # Locate output files using the manifest.
     run_directory = output_root / manifest["run_id"]
 
-    processed_path = (
-        run_directory / manifest["processed_file"]
-    )
-
-    rejected_path = (
-        run_directory / manifest["rejected_file"]
-    )
+    processed_path = run_directory / manifest["processed_file"]
+    rejected_path = run_directory / manifest["rejected_file"]
 
     assert processed_path.is_file()
     assert rejected_path.is_file()
 
-    # Read processed output.
+    # Verify processed records.
     processed_records = pq.read_table(
         processed_path
     ).to_pylist()
@@ -132,7 +126,7 @@ def test_run_pipeline(tmp_path, monkeypatch):
     assert processed_records[0]["source_row_number"] == 1
     assert processed_records[1]["source_row_number"] == 2
 
-    # Read rejected output.
+    # Verify rejected records.
     rejected_records = pq.read_table(
         rejected_path
     ).to_pylist()
@@ -146,11 +140,59 @@ def test_run_pipeline(tmp_path, monkeypatch):
         == "Invalid amount_received"
     )
 
+    # Verify successful execution metadata.
+    metadata_files = list(
+        (tmp_path / "logs" / "runs").glob("run_*.json")
+    )
 
-def test_run_pipeline_file_not_found(tmp_path):
-    """Test that the pipeline raises an error for a missing input file."""
+    assert len(metadata_files) == 1
+
+    metadata = json.loads(
+        metadata_files[0].read_text(encoding="utf-8")
+    )
+
+    assert metadata["status"] == "success"
+    assert metadata["run_id"] == metadata_files[0].stem.removeprefix("run_")
+    assert metadata["input_file"] == str(input_path)
+    assert metadata["output_directory"] == str(run_directory)
+    assert metadata["counts"] == counts
+    assert metadata["error"] is None
+    assert metadata["duration_seconds"] >= 0
+    assert metadata["started_at"]
+    assert metadata["finished_at"]
+
+
+def test_run_pipeline_file_not_found(tmp_path, monkeypatch):
+    """Test that a missing input file produces failure metadata."""
+
+    monkeypatch.chdir(tmp_path)
 
     missing_file = tmp_path / "missing.csv"
 
     with pytest.raises(FileNotFoundError):
         run_pipeline(missing_file)
+
+    # A failed execution should still produce metadata.
+    metadata_files = list(
+        (tmp_path / "logs" / "runs").glob("run_*.json")
+    )
+
+    assert len(metadata_files) == 1
+
+    metadata = json.loads(
+        metadata_files[0].read_text(encoding="utf-8")
+    )
+
+    assert metadata["status"] == "failed"
+    assert metadata["input_file"] == str(missing_file)
+    assert metadata["output_directory"] is None
+    assert metadata["error"]["type"] == "FileNotFoundError"
+    assert "Dataset not found" in metadata["error"]["message"]
+
+    assert metadata["counts"] == {
+        "records_extracted": 0,
+        "records_validated": 0,
+        "records_rejected": 0,
+        "records_loaded_processed": 0,
+        "records_loaded_rejected": 0,
+    }
