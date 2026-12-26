@@ -137,14 +137,14 @@ def load_raw_transactions(
 
 
 def load_processed_transactions(
-    transactions: Iterable[dict[str, object]],
-    raw_transaction_ids: Iterable[int],
+    records: Iterable[tuple[int, dict[str, object], int]],
     source_file_id: int,
     batch_id: int,
     connection: psycopg.Connection,
 ) -> int:
+
     query = """
-        INSERT INTO processed.transactions (
+        COPY processed.transactions (
             raw_transaction_id,
             source_file_id,
             batch_id,
@@ -161,42 +161,35 @@ def load_processed_transactions(
             payment_format,
             is_laundering
         )
-        VALUES (
-            %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s
-        );
+        FROM STDIN;
     """
 
     records_loaded = 0
 
     with connection.cursor() as cursor:
-        for row_number, (transaction, raw_id) in enumerate(
-            zip(transactions, raw_transaction_ids, strict=True),
-            start=2,
-        ):
-            cursor.execute(
-                query,
-                (
-                    raw_id,
-                    source_file_id,
-                    batch_id,
-                    row_number,
-                    transaction["timestamp"],
-                    transaction["from_bank"],
-                    transaction["from_account"],
-                    transaction["to_bank"],
-                    transaction["to_account"],
-                    transaction["amount_received"],
-                    transaction["receiving_currency"],
-                    transaction["amount_paid"],
-                    transaction["payment_currency"],
-                    transaction["payment_format"],
-                    transaction["is_laundering"],
-                ),
-            )
+        with cursor.copy(query) as copy:
+            for source_row_number, transaction, raw_id in records:
+                copy.write_row(
+                    (
+                        raw_id,
+                        source_file_id,
+                        batch_id,
+                        source_row_number,
+                        transaction["timestamp"],
+                        transaction["from_bank"],
+                        transaction["from_account"],
+                        transaction["to_bank"],
+                        transaction["to_account"],
+                        transaction["amount_received"],
+                        transaction["receiving_currency"],
+                        transaction["amount_paid"],
+                        transaction["payment_currency"],
+                        transaction["payment_format"],
+                        transaction["is_laundering"],
+                    )
+                )
 
-            records_loaded += 1
+                records_loaded += 1
 
     return records_loaded
 
