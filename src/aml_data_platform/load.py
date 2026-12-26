@@ -99,3 +99,113 @@ def load_raw_transactions(
 
             records_loaded += 1
     return records_loaded 
+
+
+def load_processed_transactions(
+    transactions: Iterable[dict[str, object]],
+    raw_transaction_ids: Iterable[int],
+    source_file_id: int,
+    batch_id: int,
+    connection: psycopg.Connection,
+) -> int:
+
+    query = """
+        INSERT INTO processed.transactions (
+            raw_transaction_id,
+            source_file_id,
+            batch_id,
+            source_row_number,
+            timestamp,
+            from_bank,
+            from_account,
+            to_bank,
+            to_account,
+            amount_received,
+            receiving_currency,
+            amount_paid,
+            payment_currency,
+            payment_format,
+            is_laundering
+        )
+        VALUES (
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s
+        );
+    """
+
+    records_loaded = 0
+
+    with connection.cursor() as cursor:
+        for row_number, (transaction, raw_id) in enumerate(
+            zip(transactions, raw_transaction_ids),
+            start=2,
+        ):
+            cursor.execute(
+                query,
+                (
+                    raw_id,
+                    source_file_id,
+                    batch_id,
+                    row_number,
+                    transaction["timestamp"],
+                    transaction["from_bank"],
+                    transaction["from_account"],
+                    transaction["to_bank"],
+                    transaction["to_account"],
+                    transaction["amount_received"],
+                    transaction["receiving_currency"],
+                    transaction["amount_paid"],
+                    transaction["payment_currency"],
+                    transaction["payment_format"],
+                    transaction["is_laundering"],
+                ),
+            )
+
+            records_loaded += 1
+
+    return records_loaded
+
+
+def update_ingestion_batch(
+    batch_id: int,
+    records_extracted: int,
+    records_loaded_raw: int,
+    records_validated: int,
+    records_rejected: int,
+    records_loaded_processed: int,
+    status: str,
+    connection: psycopg.Connection,
+) -> None:
+
+    query = """
+        UPDATE metadata.ingestion_batches
+        SET
+            completed_at = CURRENT_TIMESTAMP,
+            status = %s,
+            records_extracted = %s,
+            records_loaded_raw = %s,
+            records_validated = %s,
+            records_rejected = %s,
+            records_loaded_processed = %s
+        WHERE batch_id = %s;
+    """
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            query,
+            (
+                status,
+                records_extracted,
+                records_loaded_raw,
+                records_validated,
+                records_rejected,
+                records_loaded_processed,
+                batch_id,
+            ),
+        )
+
+        if cursor.rowcount == 0:
+            raise ValueError(
+                f"Ingestion batch with ID {batch_id} was not found."
+            )
