@@ -37,5 +37,5 @@ def register_source_file(file_name:str, file_format:str,file_size_bytes:int,chec
         return result[0]
 
 
-def create_ingestion_batch():
-    pass
+def create_ingestion_batch(source_file_id:int, connection:psycopg.Connection) -> int:
+    
