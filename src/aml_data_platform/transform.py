@@ -1,5 +1,4 @@
 from datetime import datetime
-from decimal import Decimal
 
 
 def transform_transaction(transaction: dict[str,str]) -> dict[str,object]:
