@@ -10,7 +10,6 @@ def main():
     configure_logging()
 
     file_path = Path("data/raw/HI-Small_Trans.csv")
-    output_root = Path("data/runs")
 
     counts = run_pipeline(file_path)
 
@@ -19,9 +18,9 @@ def main():
     for metric, value in counts.items():
         print(f"{metric}: {value}")
 
-    verification = verify_published_run(output_root)
+    verification = verify_published_run()
 
-    print("\nPublication verification:")
+    print("\nR2 publication verification:")
 
     for key, value in verification.items():
         print(f"{key}: {value}")

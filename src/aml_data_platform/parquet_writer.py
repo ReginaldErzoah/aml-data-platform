@@ -1,17 +1,20 @@
+
 from collections.abc import Iterable
-from pathlib import Path
 import json
-import os
-import shutil
-import tempfile
-import time
+import re
 import uuid
+from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 
+from aml_data_platform.storage import (
+    get_r2_bucket,
+    get_r2_filesystem,
+)
 
-# Schema for successfully validated and transformed transactions.
+
 TRANSACTION_SCHEMA = pa.schema([
     pa.field("source_row_number", pa.int64()),
     pa.field("timestamp", pa.timestamp("us")),
@@ -28,7 +31,6 @@ TRANSACTION_SCHEMA = pa.schema([
 ])
 
 
-# Schema for rejected transactions.
 REJECTED_SCHEMA = pa.schema([
     pa.field("source_row_number", pa.int64()),
     pa.field("timestamp", pa.string()),
@@ -46,220 +48,212 @@ REJECTED_SCHEMA = pa.schema([
 ])
 
 
-STAGING_RETENTION_SECONDS = 24 * 60 * 60
-
-
 def validate_run_id(run_id: str) -> None:
-    """Ensure a run ID is safe to use as a directory name."""
+    """Ensure a run ID is safe to use in an R2 object key."""
 
     if (
         not isinstance(run_id, str)
-        or not run_id
-        or Path(run_id).name != run_id
-        or run_id in {".", ".."}
+        or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run_id) is None
     ):
         raise ValueError("Invalid run ID.")
 
 
-def cleanup_abandoned_staging_dirs(
-    output_root: Path,
-    retention_seconds: int = STAGING_RETENTION_SECONDS,
+def write_parquet(
+    records: Iterable[dict[str, object]],
+    output_path: str | Path,
+    schema: pa.Schema = TRANSACTION_SCHEMA,
+    batch_size: int = 10_000,
+    filesystem: pafs.FileSystem | None = None,
 ) -> int:
-    """
-    Remove abandoned staging directories older than the retention period.
-    """
+    """Write records to a Parquet file in batches."""
 
-    if retention_seconds < 0:
-        raise ValueError(
-            "retention_seconds cannot be negative."
+    if batch_size <= 0:
+        raise ValueError("batch_size must be greater than zero.")
+
+    records_written = 0
+    batch: list[dict[str, object]] = []
+
+    with pq.ParquetWriter(
+        output_path,
+        schema,
+        filesystem=filesystem,
+        compression="snappy",
+    ) as writer:
+
+        for record in records:
+            batch.append(record)
+
+            if len(batch) >= batch_size:
+                table = pa.Table.from_pylist(batch, schema=schema)
+                writer.write_table(table)
+                records_written += len(batch)
+                batch.clear()
+
+        if batch:
+            table = pa.Table.from_pylist(batch, schema=schema)
+            writer.write_table(table)
+            records_written += len(batch)
+
+    return records_written
+
+
+def _write_json_to_r2(
+    filesystem: pafs.FileSystem,
+    object_path: str,
+    data: dict[str, object],
+) -> None:
+    """Write a JSON document to an R2 object."""
+
+    content = json.dumps(data, indent=4).encode("utf-8")
+
+    with filesystem.open_output_stream(object_path) as stream:
+        stream.write(content)
+
+
+def _read_json_from_r2(
+    filesystem: pafs.FileSystem,
+    object_path: str,
+) -> dict[str, object]:
+    """Read and validate a JSON object from R2."""
+
+    with filesystem.open_input_file(object_path) as stream:
+        content = stream.read()
+
+    data = json.loads(content.decode("utf-8"))
+
+    if not isinstance(data, dict):
+        raise ValueError("R2 manifest must contain a JSON object.")
+
+    return data
+
+
+def _verify_parquet_object(
+    filesystem: pafs.FileSystem,
+    object_path: str,
+    expected_rows: int,
+) -> None:
+    """Verify an R2 Parquet object's existence and row count."""
+
+    file_info = filesystem.get_file_info(object_path)
+
+    if file_info.type != pafs.FileType.File:
+        raise FileNotFoundError(
+            f"Parquet object not found in R2: {object_path}"
         )
 
-    if not output_root.exists():
-        return 0
+    if file_info.size <= 0:
+        raise ValueError(
+            f"Parquet object is empty: {object_path}"
+        )
 
-    current_time = time.time()
-    removed_count = 0
+    with filesystem.open_input_file(object_path) as stream:
+        metadata = pq.ParquetFile(stream).metadata
 
-    for staging_dir in output_root.glob(".staging-*"):
-
-        if not staging_dir.is_dir() or staging_dir.is_symlink():
-            continue
-
-        try:
-            age_seconds = (
-                current_time - staging_dir.stat().st_mtime
-            )
-
-            if age_seconds < retention_seconds:
-                continue
-
-            shutil.rmtree(staging_dir)
-            removed_count += 1
-
-        except FileNotFoundError:
-            continue
-
-    return removed_count
+    if metadata.num_rows != expected_rows:
+        raise ValueError(
+            f"Parquet row count mismatch for {object_path}. "
+            f"Expected {expected_rows}, found {metadata.num_rows}."
+        )
 
 
 def verify_published_run(
-    output_root: Path,
+    bucket_name: str | None = None,
 ) -> dict[str, object]:
     """
-    Verify that the currently published run is complete and readable.
+    Verify the currently published R2 run.
+
+    Reads the current manifest, checks both Parquet objects,
+    and compares their actual row counts with the manifest.
     """
 
-    manifest_path = output_root / "current.json"
+    filesystem = get_r2_filesystem()
+    bucket = bucket_name or get_r2_bucket()
 
-    if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"Publication manifest not found: {manifest_path}"
-        )
+    current_manifest_path = f"{bucket}/manifests/current.json"
 
-    with manifest_path.open(
-        "r",
-        encoding="utf-8",
-    ) as file:
-        manifest = json.load(file)
+    manifest = _read_json_from_r2(
+        filesystem,
+        current_manifest_path,
+    )
 
     required_fields = {
         "run_id",
+        "status",
         "processed_file",
         "rejected_file",
         "records_processed",
         "records_rejected",
     }
 
-    if (
-        not isinstance(manifest, dict)
-        or not required_fields.issubset(manifest)
-    ):
+    if not required_fields.issubset(manifest):
         raise ValueError(
             "Publication manifest has an invalid structure."
         )
 
     run_id = manifest["run_id"]
+    status = manifest["status"]
+    processed_path = manifest["processed_file"]
+    rejected_path = manifest["rejected_file"]
+    records_processed = manifest["records_processed"]
+    records_rejected = manifest["records_rejected"]
+
+    # Validate manifest field types.
+    if not isinstance(run_id, str):
+        raise ValueError("Invalid run ID in manifest.")
+
+    if status != "published":
+        raise ValueError("Publication manifest has an invalid status.")
+
+    if not isinstance(processed_path, str):
+        raise ValueError("Invalid processed file path in manifest.")
+
+    if not isinstance(rejected_path, str):
+        raise ValueError("Invalid rejected file path in manifest.")
+
+    if type(records_processed) is not int or records_processed < 0:
+        raise ValueError("Invalid processed record count in manifest.")
+
+    if type(records_rejected) is not int or records_rejected < 0:
+        raise ValueError("Invalid rejected record count in manifest.")
+
     validate_run_id(run_id)
 
-    run_directory = output_root / run_id
-
-    filenames = (
-        manifest["processed_file"],
-        manifest["rejected_file"],
+    # Confirm that manifest paths belong to this run.
+    expected_processed_path = (
+        f"{bucket}/processed/runs/{run_id}/transactions.parquet"
     )
 
-    paths = []
+    expected_rejected_path = (
+        f"{bucket}/rejected/runs/{run_id}/rejected_transactions.parquet"
+    )
 
-    for filename in filenames:
+    if processed_path != expected_processed_path:
+        raise ValueError("Invalid processed Parquet path in manifest.")
 
-        if (
-            not isinstance(filename, str)
-            or not filename
-            or Path(filename).name != filename
-        ):
-            raise ValueError(
-                "Invalid Parquet file path in manifest."
-            )
+    if rejected_path != expected_rejected_path:
+        raise ValueError("Invalid rejected Parquet path in manifest.")
 
-        path = run_directory / filename
+    # Verify the actual Parquet objects.
+    _verify_parquet_object(
+        filesystem,
+        processed_path,
+        records_processed,
+    )
 
-        if path.resolve().parent != run_directory.resolve():
-            raise ValueError(
-                "Invalid Parquet file path in manifest."
-            )
-
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"Published Parquet file not found: {path}"
-            )
-
-        paths.append(path)
-
-    processed_path, rejected_path = paths
-
-    # Read Parquet metadata without loading the full datasets.
-    processed_metadata = pq.ParquetFile(
-        processed_path
-    ).metadata
-
-    rejected_metadata = pq.ParquetFile(
-        rejected_path
-    ).metadata
-
-    actual_processed = processed_metadata.num_rows
-    actual_rejected = rejected_metadata.num_rows
-
-    if actual_processed != manifest["records_processed"]:
-        raise ValueError(
-            "Processed record count does not match the manifest."
-        )
-
-    if actual_rejected != manifest["records_rejected"]:
-        raise ValueError(
-            "Rejected record count does not match the manifest."
-        )
+    _verify_parquet_object(
+        filesystem,
+        rejected_path,
+        records_rejected,
+    )
 
     return {
         "run_id": run_id,
         "status": "verified",
-        "records_processed": actual_processed,
-        "records_rejected": actual_rejected,
-        "processed_file": str(processed_path),
-        "rejected_file": str(rejected_path),
+        "records_processed": records_processed,
+        "records_rejected": records_rejected,
+        "processed_file": processed_path,
+        "rejected_file": rejected_path,
     }
-
-
-def write_parquet(
-    records: Iterable[dict[str, object]],
-    output_path: Path,
-    schema: pa.Schema = TRANSACTION_SCHEMA,
-    batch_size: int = 10_000,
-) -> int:
-    """Write records to a Parquet file in batches."""
-
-    if batch_size <= 0:
-        raise ValueError(
-            "batch_size must be greater than zero."
-        )
-
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    records_written = 0
-
-    with pq.ParquetWriter(
-        output_path,
-        schema,
-        compression="snappy",
-    ) as writer:
-
-        batch = []
-
-        for record in records:
-            batch.append(record)
-
-            if len(batch) >= batch_size:
-                table = pa.Table.from_pylist(
-                    batch,
-                    schema=schema,
-                )
-
-                writer.write_table(table)
-                records_written += len(batch)
-                batch.clear()
-
-        if batch:
-            table = pa.Table.from_pylist(
-                batch,
-                schema=schema,
-            )
-
-            writer.write_table(table)
-            records_written += len(batch)
-
-    return records_written
 
 
 def write_transaction_outputs(
@@ -269,87 +263,73 @@ def write_transaction_outputs(
             dict[str, object] | None,
         ]
     ],
-    output_root: Path,
     batch_size: int = 10_000,
     run_id: str | None = None,
-) -> tuple[int, int, Path]:
+    bucket_name: str | None = None,
+) -> tuple[int, int, str]:
     """
-    Write processed and rejected transactions into separate Parquet files.
+    Write processed and rejected transactions directly to R2.
 
-    Both files are written into a staging directory first.
-    The completed directory is published before the manifest is replaced.
-
-    When called by the pipeline, the pipeline's run ID is reused.
+    Each execution receives its own immutable object paths.
+    Publication manifests are updated only after both Parquet
+    objects have been successfully written and verified.
     """
 
     if batch_size <= 0:
-        raise ValueError(
-            "batch_size must be greater than zero."
-        )
+        raise ValueError("batch_size must be greater than zero.")
 
-    # Generate an ID only when one was not supplied by the caller.
     if run_id is None:
         run_id = uuid.uuid4().hex
 
     validate_run_id(run_id)
 
-    output_root.mkdir(
-        parents=True,
-        exist_ok=True,
+    filesystem = get_r2_filesystem()
+    bucket = bucket_name or get_r2_bucket()
+
+    processed_path = (
+        f"{bucket}/processed/runs/{run_id}/transactions.parquet"
     )
+
+    rejected_path = (
+        f"{bucket}/rejected/runs/{run_id}/rejected_transactions.parquet"
+    )
+
+    run_manifest_path = f"{bucket}/manifests/runs/{run_id}.json"
+    current_manifest_path = f"{bucket}/manifests/current.json"
 
     processed_written = 0
     rejected_written = 0
 
-    processed_batch = []
-    rejected_batch = []
+    processed_batch: list[dict[str, object]] = []
+    rejected_batch: list[dict[str, object]] = []
 
-    # Recover abandoned executions before starting a new run.
-    removed_staging_dirs = cleanup_abandoned_staging_dirs(
-        output_root
-    )
-
-    if removed_staging_dirs:
-        print(
-            f"Recovered {removed_staging_dirs} abandoned "
-            "staging director(ies)."
-        )
-
-    final_run_dir = output_root / run_id
-
-    if final_run_dir.exists():
-        raise FileExistsError(
-            f"Run directory already exists: {final_run_dir}"
-        )
-
-    staging_dir = Path(
-        tempfile.mkdtemp(
-            prefix=".staging-",
-            dir=output_root,
-        )
-    )
-
-    manifest_temp = None
+    # Once updating the current pointer begins, retain this run's
+    # objects even if the upload reports an error. The pointer may
+    # already have been committed remotely.
+    current_pointer_started = False
 
     try:
-        processed_temp = staging_dir / "transactions.parquet"
-        rejected_temp = staging_dir / "rejected_transactions.parquet"
-
-        # Write both Parquet files in batches.
+        # Create both Parquet objects directly in R2.
         with (
             pq.ParquetWriter(
-                processed_temp,
+                processed_path,
                 TRANSACTION_SCHEMA,
+                filesystem=filesystem,
                 compression="snappy",
             ) as processed_writer,
             pq.ParquetWriter(
-                rejected_temp,
+                rejected_path,
                 REJECTED_SCHEMA,
+                filesystem=filesystem,
                 compression="snappy",
             ) as rejected_writer,
         ):
-
             for processed_record, rejected_record in records:
+
+                if processed_record is None and rejected_record is None:
+                    raise ValueError(
+                        "A transaction cannot be both processed and rejected."
+                    )
 
                 if processed_record is not None:
                     processed_batch.append(processed_record)
@@ -357,6 +337,7 @@ def write_transaction_outputs(
                 if rejected_record is not None:
                     rejected_batch.append(rejected_record)
 
+                # Write processed records in batches.
                 if len(processed_batch) >= batch_size:
                     table = pa.Table.from_pylist(
                         processed_batch,
@@ -367,6 +348,7 @@ def write_transaction_outputs(
                     processed_written += len(processed_batch)
                     processed_batch.clear()
 
+                # Write rejected records in batches.
                 if len(rejected_batch) >= batch_size:
                     table = pa.Table.from_pylist(
                         rejected_batch,
@@ -397,61 +379,63 @@ def write_transaction_outputs(
                 rejected_writer.write_table(table)
                 rejected_written += len(rejected_batch)
 
-        # Both writers have closed successfully.
-        # Publish the completed run directory.
-        staging_dir.replace(final_run_dir)
+        # Both Parquet writers are now closed.
+        # Verify the actual objects before publishing manifests.
+        _verify_parquet_object(
+            filesystem,
+            processed_path,
+            processed_written,
+        )
 
-        manifest = {
+        _verify_parquet_object(
+            filesystem,
+            rejected_path,
+            rejected_written,
+        )
+
+        manifest: dict[str, object] = {
             "run_id": run_id,
-            "processed_file": "transactions.parquet",
-            "rejected_file": "rejected_transactions.parquet",
+            "status": "published",
+            "processed_file": processed_path,
+            "rejected_file": rejected_path,
             "records_processed": processed_written,
             "records_rejected": rejected_written,
         }
 
-        manifest_path = output_root / "current.json"
+        # Publish the immutable run manifest first.
+        _write_json_to_r2(
+            filesystem,
+            run_manifest_path,
+            manifest,
+        )
 
-        # Write the manifest to a temporary file.
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=output_root,
-            prefix=".manifest-",
-            suffix=".tmp",
-            delete=False,
-        ) as manifest_file:
+        # Update the current pointer last.
+        current_pointer_started = True
 
-            manifest_temp = Path(manifest_file.name)
-
-            json.dump(
-                manifest,
-                manifest_file,
-                indent=4,
-            )
-
-            manifest_file.flush()
-            os.fsync(manifest_file.fileno())
-
-        # Atomically publish the new manifest.
-        os.replace(
-            manifest_temp,
-            manifest_path,
+        _write_json_to_r2(
+            filesystem,
+            current_manifest_path,
+            manifest,
         )
 
         return (
             processed_written,
             rejected_written,
-            final_run_dir,
+            f"r2://{bucket}/runs/{run_id}",
         )
 
     except Exception:
-
-        # Remove incomplete staging output.
-        if staging_dir.exists():
-            shutil.rmtree(staging_dir)
-
-        # Remove an unpublished temporary manifest.
-        if manifest_temp is not None:
-            manifest_temp.unlink(missing_ok=True)
+        # Only clean up if updating the current pointer has not begun.
+        # This prevents deleting objects that current.json may reference.
+        if not current_pointer_started:
+            for object_path in (
+                processed_path,
+                rejected_path,
+                run_manifest_path,
+            ):
+                try:
+                    filesystem.delete_file(object_path)
+                except Exception:
+                    pass
 
         raise

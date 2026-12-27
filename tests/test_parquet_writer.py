@@ -1,17 +1,22 @@
+
 import json
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 import pytest
 
+import aml_data_platform.parquet_writer as parquet_writer
+
 from aml_data_platform.parquet_writer import (
-    write_parquet,
-    write_transaction_outputs,
     TRANSACTION_SCHEMA,
     REJECTED_SCHEMA,
+    write_parquet,
+    write_transaction_outputs,
+    verify_published_run,
 )
 
 
@@ -50,6 +55,33 @@ def make_rejected_record(source_row_number=2):
     }
 
 
+@pytest.fixture
+def r2_test_bucket(tmp_path, monkeypatch):
+    """
+    Replace R2 with a temporary local filesystem for testing.
+
+    This allows publication and verification tests to run without
+    real Cloudflare credentials or network access.
+    """
+
+    bucket = str(tmp_path)
+    filesystem = pafs.LocalFileSystem()
+
+    monkeypatch.setattr(
+        parquet_writer,
+        "get_r2_filesystem",
+        lambda: filesystem,
+    )
+
+    monkeypatch.setattr(
+        parquet_writer,
+        "get_r2_bucket",
+        lambda: bucket,
+    )
+
+    return bucket
+
+
 def test_write_parquet(tmp_path):
     records = [
         make_processed_record(1),
@@ -79,13 +111,13 @@ def test_write_parquet(tmp_path):
 
     assert (
         table.schema.field("amount_received").type
-        == pa.decimal128(18, 2)
+        == pa.decimal128(19, 6)
     )
 
     loaded_records = table.to_pylist()
 
     assert loaded_records[0]["source_row_number"] == 1
-    assert loaded_records[0]["amount_received"] == Decimal("3697.34")
+    assert loaded_records[0]["amount_received"] == Decimal("3697.340000")
     assert loaded_records[1]["source_row_number"] == 2
     assert loaded_records[1]["is_laundering"] == 1
 
@@ -122,28 +154,74 @@ def test_write_rejected_parquet(tmp_path):
     )
 
 
-def test_write_transaction_outputs(tmp_path):
-    output_root = tmp_path / "runs"
+def test_write_parquet_in_batches(tmp_path):
+    records = [
+        make_processed_record(1),
+        make_processed_record(2),
+        make_processed_record(3),
+    ]
+
+    output_path = tmp_path / "batched_transactions.parquet"
+
+    records_written = write_parquet(
+        records=records,
+        output_path=output_path,
+        batch_size=2,
+    )
+
+    assert records_written == 3
+
+    table = pq.read_table(output_path)
+
+    assert table.num_rows == 3
+    assert [
+        record["source_row_number"]
+        for record in table.to_pylist()
+    ] == [1, 2, 3]
+
+
+def test_write_parquet_rejects_invalid_batch_size(tmp_path):
+    with pytest.raises(
+        ValueError,
+        match="batch_size must be greater than zero",
+    ):
+        write_parquet(
+            records=[],
+            output_path=tmp_path / "transactions.parquet",
+            batch_size=0,
+        )
+
+
+def test_write_transaction_outputs(r2_test_bucket):
+    bucket = r2_test_bucket
 
     records = [
         (make_processed_record(1), None),
         (None, make_rejected_record(2)),
     ]
 
-    processed_written, rejected_written, run_directory = (
+    processed_written, rejected_written, output_location = (
         write_transaction_outputs(
             records=records,
-            output_root=output_root,
             batch_size=1,
+            run_id="test-run-001",
+            bucket_name=bucket,
         )
     )
 
     assert processed_written == 1
     assert rejected_written == 1
-    assert run_directory.is_dir()
+    assert output_location == f"r2://{bucket}/runs/test-run-001"
 
-    processed_path = run_directory / "transactions.parquet"
-    rejected_path = run_directory / "rejected_transactions.parquet"
+    processed_path = (
+        Path(bucket)
+        / "processed/runs/test-run-001/transactions.parquet"
+    )
+
+    rejected_path = (
+        Path(bucket)
+        / "rejected/runs/test-run-001/rejected_transactions.parquet"
+    )
 
     assert processed_path.is_file()
     assert rejected_path.is_file()
@@ -157,60 +235,69 @@ def test_write_transaction_outputs(tmp_path):
     assert processed_table.schema.equals(TRANSACTION_SCHEMA)
     assert rejected_table.schema.equals(REJECTED_SCHEMA)
 
-    # Verify the publication manifest.
-    manifest_path = output_root / "current.json"
+    # Verify the current publication manifest.
+    manifest_path = Path(bucket) / "manifests/current.json"
 
     assert manifest_path.is_file()
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(
+        manifest_path.read_text(encoding="utf-8")
+    )
 
-    assert manifest["run_id"] == run_directory.name
-    assert manifest["processed_file"] == "transactions.parquet"
-    assert manifest["rejected_file"] == "rejected_transactions.parquet"
+    assert manifest["run_id"] == "test-run-001"
+    assert manifest["status"] == "published"
+    assert manifest["processed_file"] == (
+        f"{bucket}/processed/runs/test-run-001/transactions.parquet"
+    )
+    assert manifest["rejected_file"] == (
+        f"{bucket}/rejected/runs/test-run-001/rejected_transactions.parquet"
+    )
     assert manifest["records_processed"] == 1
     assert manifest["records_rejected"] == 1
 
 
-def test_write_transaction_outputs_preserves_previous_run_on_failure(
-    tmp_path,
-):
-    output_root = tmp_path / "runs"
+def test_verify_published_run(r2_test_bucket):
+    bucket = r2_test_bucket
 
-    original_records = [
-        (make_processed_record(1), None),
-        (None, make_rejected_record(2)),
-    ]
+    write_transaction_outputs(
+        records=[
+            (make_processed_record(1), None),
+            (None, make_rejected_record(2)),
+        ],
+        batch_size=1,
+        run_id="verification-run",
+        bucket_name=bucket,
+    )
+
+    publication = verify_published_run(bucket_name=bucket)
+
+    assert publication["run_id"] == "verification-run"
+    assert publication["status"] == "verified"
+    assert publication["records_processed"] == 1
+    assert publication["records_rejected"] == 1
+
+
+def test_write_transaction_outputs_preserves_previous_run_on_failure(
+    r2_test_bucket,
+):
+    bucket = r2_test_bucket
 
     # First, publish a successful run.
     write_transaction_outputs(
-        records=original_records,
-        output_root=output_root,
+        records=[
+            (make_processed_record(1), None),
+            (None, make_rejected_record(2)),
+        ],
         batch_size=1,
+        run_id="original-run",
+        bucket_name=bucket,
     )
 
-    manifest_path = output_root / "current.json"
-
+    manifest_path = Path(bucket) / "manifests/current.json"
     original_manifest = manifest_path.read_bytes()
-
-    original_manifest_data = json.loads(
-        original_manifest
-    )
-
-    original_run_directory = (
-        output_root / original_manifest_data["run_id"]
-    )
-
-    original_processed = pq.read_table(
-        original_run_directory / "transactions.parquet"
-    ).to_pylist()
-
-    original_rejected = pq.read_table(
-        original_run_directory / "rejected_transactions.parquet"
-    ).to_pylist()
 
     def failing_records():
         yield make_processed_record(3), None
-
         raise RuntimeError("Simulated pipeline failure")
 
     # The next run must fail without replacing the previous run.
@@ -220,65 +307,48 @@ def test_write_transaction_outputs_preserves_previous_run_on_failure(
     ):
         write_transaction_outputs(
             records=failing_records(),
-            output_root=output_root,
             batch_size=1,
+            run_id="failed-run",
+            bucket_name=bucket,
         )
 
     # The previous manifest must remain unchanged.
     assert manifest_path.read_bytes() == original_manifest
 
-    # The previous outputs must remain unchanged.
-    assert pq.read_table(
-        original_run_directory / "transactions.parquet"
-    ).to_pylist() == original_processed
-
-    assert pq.read_table(
-        original_run_directory / "rejected_transactions.parquet"
-    ).to_pylist() == original_rejected
-
-
-def test_write_transaction_outputs_cleans_up_staging_on_failure(
-    tmp_path,
-):
-    output_root = tmp_path / "runs"
-
-    def failing_records():
-        yield make_processed_record(1), None
-
-        raise RuntimeError("Simulated pipeline failure")
-
-    with pytest.raises(
-        RuntimeError,
-        match="Simulated pipeline failure",
-    ):
-        write_transaction_outputs(
-            records=failing_records(),
-            output_root=output_root,
-            batch_size=1,
-        )
-
-    staging_directories = list(
-        output_root.glob(".staging-*")
+    # The original published objects must remain available.
+    original_processed = (
+        Path(bucket)
+        / "processed/runs/original-run/transactions.parquet"
     )
 
-    temporary_manifests = list(
-        output_root.glob(".manifest-*.tmp")
+    original_rejected = (
+        Path(bucket)
+        / "rejected/runs/original-run/rejected_transactions.parquet"
     )
 
-    assert staging_directories == []
-    assert temporary_manifests == []
+    assert original_processed.is_file()
+    assert original_rejected.is_file()
 
-    # A failed first run must not publish a current manifest.
-    assert not (output_root / "current.json").exists()
+    # The failed run's objects must be cleaned up.
+    failed_processed = (
+        Path(bucket)
+        / "processed/runs/failed-run/transactions.parquet"
+    )
+
+    failed_rejected = (
+        Path(bucket)
+        / "rejected/runs/failed-run/rejected_transactions.parquet"
+    )
+
+    assert not failed_processed.exists()
+    assert not failed_rejected.exists()
 
 
 def test_write_transaction_outputs_preserves_manifest_if_publication_fails(
-    tmp_path,
+    r2_test_bucket,
     monkeypatch,
 ):
-    import aml_data_platform.parquet_writer as parquet_writer
-
-    output_root = tmp_path / "runs"
+    bucket = r2_test_bucket
 
     # Publish an initial successful run.
     write_transaction_outputs(
@@ -286,25 +356,26 @@ def test_write_transaction_outputs_preserves_manifest_if_publication_fails(
             (make_processed_record(1), None),
             (None, make_rejected_record(2)),
         ],
-        output_root=output_root,
         batch_size=1,
+        run_id="original-run",
+        bucket_name=bucket,
     )
 
-    manifest_path = output_root / "current.json"
+    manifest_path = Path(bucket) / "manifests/current.json"
     original_manifest = manifest_path.read_bytes()
 
-    original_os_replace = parquet_writer.os.replace
+    original_write_json = parquet_writer._write_json_to_r2
 
-    def failing_replace(source, destination):
-        if Path(destination) == manifest_path:
+    def failing_manifest_write(filesystem, object_path, data):
+        if object_path.endswith("manifests/current.json"):
             raise OSError("Simulated manifest publication failure")
 
-        return original_os_replace(source, destination)
+        return original_write_json(filesystem, object_path, data)
 
     monkeypatch.setattr(
-        parquet_writer.os,
-        "replace",
-        failing_replace,
+        parquet_writer,
+        "_write_json_to_r2",
+        failing_manifest_write,
     )
 
     with pytest.raises(
@@ -316,21 +387,37 @@ def test_write_transaction_outputs_preserves_manifest_if_publication_fails(
                 (make_processed_record(3), None),
                 (None, make_rejected_record(4)),
             ],
-            output_root=output_root,
             batch_size=1,
+            run_id="publication-failure-run",
+            bucket_name=bucket,
         )
 
-    # The previous manifest remains the published run.
+    # The previous current manifest remains unchanged.
     assert manifest_path.read_bytes() == original_manifest
 
-    # No incomplete staging directory or temporary manifest remains.
-    assert list(output_root.glob(".staging-*")) == []
-    assert list(output_root.glob(".manifest-*.tmp")) == []
+    # The previous publication remains intact.
+    publication = verify_published_run(bucket_name=bucket)
 
-    # The new run directory may remain as an unpublished orphan.
-    # It must not replace the run referenced by current.json.
-    manifest = json.loads(
-        manifest_path.read_text(encoding="utf-8")
+    assert publication["run_id"] == "original-run"
+
+    # The new run's objects are retained as unpublished objects.
+    # This is intentional because the current pointer upload may
+    # have committed remotely even if the client received an error.
+    new_processed = (
+        Path(bucket)
+        / "processed/runs/publication-failure-run/transactions.parquet"
     )
 
-    assert (output_root / manifest["run_id"]).is_dir()
+    new_rejected = (
+        Path(bucket)
+        / "rejected/runs/publication-failure-run/rejected_transactions.parquet"
+    )
+
+    new_manifest = (
+        Path(bucket)
+        / "manifests/runs/publication-failure-run.json"
+    )
+
+    assert new_processed.is_file()
+    assert new_rejected.is_file()
+    assert new_manifest.is_file()

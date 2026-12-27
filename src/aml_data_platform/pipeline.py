@@ -1,3 +1,4 @@
+
 import logging
 import time
 import uuid
@@ -38,12 +39,9 @@ def iter_transaction_records(
         transactions,
         start=1,
     ):
-
         counts["records_extracted"] += 1
 
-        validation_errors = get_validation_errors(
-            transaction
-        )
+        validation_errors = get_validation_errors(transaction)
 
         if validation_errors:
             counts["records_rejected"] += 1
@@ -51,9 +49,7 @@ def iter_transaction_records(
             rejected_record = {
                 "source_row_number": source_row_number,
                 **transaction,
-                "rejection_reason": "; ".join(
-                    validation_errors
-                ),
+                "rejection_reason": "; ".join(validation_errors),
             }
 
             yield None, rejected_record
@@ -61,9 +57,7 @@ def iter_transaction_records(
 
         counts["records_validated"] += 1
 
-        transformed = transform_transaction(
-            transaction
-        )
+        transformed = transform_transaction(transaction)
 
         processed_record = {
             "source_row_number": source_row_number,
@@ -78,7 +72,7 @@ def run_pipeline(
 ) -> dict[str, int]:
     """
     Execute the complete extraction, validation, transformation,
-    and Parquet publication pipeline.
+    and direct-to-R2 Parquet publication pipeline.
     """
 
     # Generate one unique ID for the entire pipeline execution.
@@ -99,7 +93,7 @@ def run_pipeline(
         "records_loaded_rejected": 0,
     }
 
-    output_directory = None
+    output_location = None
 
     try:
         if not file_path.is_file():
@@ -108,9 +102,7 @@ def run_pipeline(
             )
 
         # Extract source transactions lazily.
-        transactions = extract_transactions(
-            file_path
-        )
+        transactions = extract_transactions(file_path)
 
         # Validate and transform records lazily.
         classified_transactions = iter_transaction_records(
@@ -118,22 +110,18 @@ def run_pipeline(
             counts=counts,
         )
 
-        # Pass the pipeline run ID to the Parquet writer.
+        # Write processed and rejected records directly to R2.
         (
             counts["records_loaded_processed"],
             counts["records_loaded_rejected"],
-            run_directory,
+            output_location,
         ) = write_transaction_outputs(
             records=classified_transactions,
-            output_root=Path("data/runs"),
             batch_size=BATCH_SIZE,
             run_id=run_id,
         )
 
-        output_directory = str(run_directory)
-
     except Exception as error:
-
         finished_at = datetime.now(timezone.utc)
         duration = time.perf_counter() - start_time
 
@@ -144,7 +132,7 @@ def run_pipeline(
             "finished_at": finished_at.isoformat(),
             "duration_seconds": round(duration, 3),
             "input_file": str(file_path),
-            "output_directory": output_directory,
+            "output_location": output_location,
             "counts": counts.copy(),
             "error": {
                 "type": type(error).__name__,
@@ -158,9 +146,7 @@ def run_pipeline(
         )
 
         try:
-            metadata_path = write_run_metadata(
-                failure_metadata
-            )
+            metadata_path = write_run_metadata(failure_metadata)
 
             logger.info(
                 "Failure metadata saved to: %s",
@@ -184,18 +170,18 @@ def run_pipeline(
         "finished_at": finished_at.isoformat(),
         "duration_seconds": round(duration, 3),
         "input_file": str(file_path),
-        "output_directory": output_directory,
+        "output_location": output_location,
         "counts": counts.copy(),
         "error": None,
     }
 
     logger.info(
-        "Data processing and publication completed."
+        "Data processing and R2 publication completed."
     )
 
     logger.info(
-        "Output directory: %s",
-        output_directory,
+        "Output location: %s",
+        output_location,
     )
 
     for metric, value in counts.items():
@@ -207,9 +193,7 @@ def run_pipeline(
     )
 
     try:
-        metadata_path = write_run_metadata(
-            success_metadata
-        )
+        metadata_path = write_run_metadata(success_metadata)
 
         logger.info(
             "Run metadata saved to: %s",
