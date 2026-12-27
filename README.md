@@ -6,15 +6,51 @@ The platform extracts, validates, and transforms financial transaction records, 
 
 ## Architecture
 
-The current pipeline follows this workflow:
+The platform uses a streaming ETL pipeline to process transaction data and separates transaction storage from pipeline metadata management.
+
+```mermaid
+flowchart TD
+    A["Source CSV Files"] --> B["Extract"]
+    B --> C["Validate"]
+    C --> D["Transform"]
+    D --> E{"Route Records"}
+
+    E -->|Valid Records| F["Processed Parquet"]
+    E -->|Rejected Records| G["Rejected Parquet"]
+
+    F --> H[("Cloudflare R2")]
+    G --> H
+
+    B -.-> I["Pipeline Metadata"]
+    C -.-> I
+    D -.-> I
+    H -.-> J["Publication Verification"]
+
+    I --> K[("Supabase PostgreSQL")]
+    I --> L["Local JSON Audit & Logs"]
+
+    H --> M["DuckDB Analytics"]
+    M --> N["Financial Data Analysis"]
+```
+
+### Pipeline Workflow
 
 1. **Extract** - Read transaction records from CSV files using a streaming approach.
 2. **Validate** - Check records for missing, invalid, or inconsistent values.
 3. **Transform** - Standardize valid transaction records.
 4. **Separate** - Route valid and rejected records into their respective outputs.
 5. **Publish** - Store processed and rejected Parquet datasets in Cloudflare R2.
-6. **Track** - Record pipeline execution metadata, processing statistics, and errors in Supabase.
+6. **Track** - Record pipeline execution metadata, processing statistics, and errors in Supabase PostgreSQL and local JSON audit files.
 7. **Analyse** - Query published Parquet datasets using DuckDB.
+
+### Storage Responsibilities
+
+| Component | Responsibility |
+|---|---|
+| Cloudflare R2 | Stores processed and rejected transaction datasets in Parquet format. |
+| Supabase PostgreSQL | Stores pipeline execution metadata, status, statistics, and timestamps. |
+| DuckDB | Queries published Parquet datasets for analytical workloads. |
+| Local filesystem | Stores application logs and JSON execution audit records. |
 
 ## Technology Stack
 
@@ -54,6 +90,7 @@ aml-data-platform/
 │       ├── storage.py
 │       ├── transform.py
 │       └── validate.py
+├── docs/
 ├── tests/
 ├── main.py
 ├── pyproject.toml
