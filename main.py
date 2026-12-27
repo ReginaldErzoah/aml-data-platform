@@ -1,4 +1,4 @@
-
+import argparse
 from pathlib import Path
 
 from aml_data_platform.pipeline import run_pipeline
@@ -7,11 +7,24 @@ from aml_data_platform.logging_config import configure_logging
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Run the AML data processing pipeline."
+    )
+
+    parser.add_argument(
+        "file_path",
+        type=Path,
+        help="Path to the raw CSV file to process.",
+    )
+
+    args = parser.parse_args()
+
+    if not args.file_path.is_file():
+        parser.error(f"Input file does not exist: {args.file_path}")
+
     configure_logging()
 
-    file_path = Path("data/raw/HI-Small_Trans.csv")
-
-    counts = run_pipeline(file_path)
+    counts = run_pipeline(args.file_path)
 
     print("\nPipeline execution completed.")
 
