@@ -69,10 +69,50 @@ def analyse_laundering_activity(connection):
         print(f"Average amount: {average}")
 
 
+def analyse_transaction_overview(connection):
+    result = connection.execute(
+        """
+        SELECT
+            COUNT(*) AS total_transactions,
+            SUM(amount_paid) AS total_transaction_value,
+            SUM(
+                CASE WHEN is_laundering = 1 THEN 1 ELSE 0 END
+            ) AS flagged_transactions,
+            SUM(
+                CASE WHEN is_laundering = 0 THEN 1 ELSE 0 END
+            ) AS legitimate_transactions,
+            ROUND(
+                100.0 * SUM(
+                    CASE WHEN is_laundering = 1 THEN 1 ELSE 0 END
+                ) / NULLIF(COUNT(*), 0),
+                2
+            ) AS laundering_rate
+        FROM processed_transactions
+        """
+    ).fetchone()
+
+    (
+        total_transactions,
+        total_transaction_value,
+        flagged_transactions,
+        legitimate_transactions,
+        laundering_rate,
+    ) = result
+
+    print("\nAML Transaction Overview:")
+    print("-" * 65)
+    print(f"Total transactions: {total_transactions}")
+    print(f"Total transaction value: {total_transaction_value}")
+    print(f"Flagged transactions: {flagged_transactions}")
+    print(f"Legitimate transactions: {legitimate_transactions}")
+    print(f"Laundering rate: {laundering_rate}%")
+
+
 def main():
     connection = get_analytics_connection()
 
     try:
+        analyse_transaction_overview(connection)
         analyse_transactions_by_currency(connection)
         analyse_laundering_activity(connection)
 
