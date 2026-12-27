@@ -1,4 +1,3 @@
-
 import logging
 import time
 import uuid
@@ -33,11 +32,14 @@ def iter_transaction_records(
 
     Valid transactions are yielded as processed records.
     Invalid transactions are yielded as rejected records.
+
+    Source row numbering starts at 2 because row 1
+    contains the CSV header.
     """
 
     for source_row_number, transaction in enumerate(
         transactions,
-        start=1,
+        start=2,
     ):
         counts["records_extracted"] += 1
 
@@ -71,11 +73,10 @@ def run_pipeline(
     file_path: Path,
 ) -> dict[str, int]:
     """
-    Execute the complete extraction, validation, transformation,
-    and direct-to-R2 Parquet publication pipeline.
+    Execute the complete extraction, validation,
+    transformation, and direct-to-R2 publication pipeline.
     """
 
-    # Generate one unique ID for the entire pipeline execution.
     run_id = uuid.uuid4().hex
 
     start_time = time.perf_counter()
@@ -101,16 +102,13 @@ def run_pipeline(
                 f"Dataset not found: {file_path}"
             )
 
-        # Extract source transactions lazily.
         transactions = extract_transactions(file_path)
 
-        # Validate and transform records lazily.
         classified_transactions = iter_transaction_records(
             transactions=transactions,
             counts=counts,
         )
 
-        # Write processed and rejected records directly to R2.
         (
             counts["records_loaded_processed"],
             counts["records_loaded_rejected"],
@@ -146,7 +144,9 @@ def run_pipeline(
         )
 
         try:
-            metadata_path = write_run_metadata(failure_metadata)
+            metadata_path = write_run_metadata(
+                failure_metadata
+            )
 
             logger.info(
                 "Failure metadata saved to: %s",
@@ -179,10 +179,7 @@ def run_pipeline(
         "Data processing and R2 publication completed."
     )
 
-    logger.info(
-        "Output location: %s",
-        output_location,
-    )
+    logger.info("Output location: %s", output_location)
 
     for metric, value in counts.items():
         logger.info("%s: %s", metric, value)
@@ -193,7 +190,9 @@ def run_pipeline(
     )
 
     try:
-        metadata_path = write_run_metadata(success_metadata)
+        metadata_path = write_run_metadata(
+            success_metadata
+        )
 
         logger.info(
             "Run metadata saved to: %s",
