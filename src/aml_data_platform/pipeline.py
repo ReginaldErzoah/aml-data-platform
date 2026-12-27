@@ -1,6 +1,7 @@
 import logging
 import time
 import uuid
+
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,14 +27,23 @@ def iter_transaction_records(
         dict[str, object] | None,
     ]
 ]:
+    """
+    Validate and transform transactions one at a time.
+
+    Valid transactions are yielded as processed records.
+    Invalid transactions are yielded as rejected records.
+    """
 
     for source_row_number, transaction in enumerate(
         transactions,
         start=1,
     ):
+
         counts["records_extracted"] += 1
 
-        validation_errors = get_validation_errors(transaction)
+        validation_errors = get_validation_errors(
+            transaction
+        )
 
         if validation_errors:
             counts["records_rejected"] += 1
@@ -41,7 +51,9 @@ def iter_transaction_records(
             rejected_record = {
                 "source_row_number": source_row_number,
                 **transaction,
-                "rejection_reason": "; ".join(validation_errors),
+                "rejection_reason": "; ".join(
+                    validation_errors
+                ),
             }
 
             yield None, rejected_record
@@ -49,7 +61,9 @@ def iter_transaction_records(
 
         counts["records_validated"] += 1
 
-        transformed = transform_transaction(transaction)
+        transformed = transform_transaction(
+            transaction
+        )
 
         processed_record = {
             "source_row_number": source_row_number,
@@ -62,7 +76,12 @@ def iter_transaction_records(
 def run_pipeline(
     file_path: Path,
 ) -> dict[str, int]:
+    """
+    Execute the complete extraction, validation, transformation,
+    and Parquet publication pipeline.
+    """
 
+    # Generate one unique ID for the entire pipeline execution.
     run_id = uuid.uuid4().hex
 
     start_time = time.perf_counter()
@@ -88,13 +107,18 @@ def run_pipeline(
                 f"Dataset not found: {file_path}"
             )
 
-        transactions = extract_transactions(file_path)
+        # Extract source transactions lazily.
+        transactions = extract_transactions(
+            file_path
+        )
 
+        # Validate and transform records lazily.
         classified_transactions = iter_transaction_records(
             transactions=transactions,
             counts=counts,
         )
 
+        # Pass the pipeline run ID to the Parquet writer.
         (
             counts["records_loaded_processed"],
             counts["records_loaded_rejected"],
@@ -103,11 +127,13 @@ def run_pipeline(
             records=classified_transactions,
             output_root=Path("data/runs"),
             batch_size=BATCH_SIZE,
+            run_id=run_id,
         )
 
         output_directory = str(run_directory)
 
     except Exception as error:
+
         finished_at = datetime.now(timezone.utc)
         duration = time.perf_counter() - start_time
 
@@ -163,13 +189,22 @@ def run_pipeline(
         "error": None,
     }
 
-    logger.info("Data processing and publication completed.")
-    logger.info("Output directory: %s", output_directory)
+    logger.info(
+        "Data processing and publication completed."
+    )
+
+    logger.info(
+        "Output directory: %s",
+        output_directory,
+    )
 
     for metric, value in counts.items():
         logger.info("%s: %s", metric, value)
 
-    logger.info("Execution duration: %.2f seconds", duration)
+    logger.info(
+        "Execution duration: %.2f seconds",
+        duration,
+    )
 
     try:
         metadata_path = write_run_metadata(
@@ -189,5 +224,3 @@ def run_pipeline(
         )
 
     return counts
-
-

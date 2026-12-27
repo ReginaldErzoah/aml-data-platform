@@ -19,9 +19,9 @@ TRANSACTION_SCHEMA = pa.schema([
     pa.field("from_account", pa.string()),
     pa.field("to_bank", pa.string()),
     pa.field("to_account", pa.string()),
-    pa.field("amount_received", pa.decimal128(18, 2)),
+    pa.field("amount_received", pa.decimal128(19, 6)),
     pa.field("receiving_currency", pa.string()),
-    pa.field("amount_paid", pa.decimal128(18, 2)),
+    pa.field("amount_paid", pa.decimal128(19, 6)),
     pa.field("payment_currency", pa.string()),
     pa.field("payment_format", pa.string()),
     pa.field("is_laundering", pa.int8()),
@@ -46,8 +46,19 @@ REJECTED_SCHEMA = pa.schema([
 ])
 
 
-# Only clean staging directories older than 24 hours.
 STAGING_RETENTION_SECONDS = 24 * 60 * 60
+
+
+def validate_run_id(run_id: str) -> None:
+    """Ensure a run ID is safe to use as a directory name."""
+
+    if (
+        not isinstance(run_id, str)
+        or not run_id
+        or Path(run_id).name != run_id
+        or run_id in {".", ".."}
+    ):
+        raise ValueError("Invalid run ID.")
 
 
 def cleanup_abandoned_staging_dirs(
@@ -56,8 +67,6 @@ def cleanup_abandoned_staging_dirs(
 ) -> int:
     """
     Remove abandoned staging directories older than the retention period.
-
-    Completed run directories and the current manifest are preserved.
     """
 
     if retention_seconds < 0:
@@ -88,12 +97,9 @@ def cleanup_abandoned_staging_dirs(
             removed_count += 1
 
         except FileNotFoundError:
-            # Another process may have removed the directory.
             continue
 
     return removed_count
-
-
 
 
 def verify_published_run(
@@ -101,12 +107,6 @@ def verify_published_run(
 ) -> dict[str, object]:
     """
     Verify that the currently published run is complete and readable.
-
-    Checks:
-    - The publication manifest exists and is valid.
-    - Both Parquet files exist.
-    - Both Parquet files can be read.
-    - Their actual record counts match the manifest.
     """
 
     manifest_path = output_root / "current.json"
@@ -130,40 +130,64 @@ def verify_published_run(
         "records_rejected",
     }
 
-    if not isinstance(manifest, dict) or not required_fields.issubset(manifest):
-        raise ValueError("Publication manifest has an invalid structure.")
+    if (
+        not isinstance(manifest, dict)
+        or not required_fields.issubset(manifest)
+    ):
+        raise ValueError(
+            "Publication manifest has an invalid structure."
+        )
 
     run_id = manifest["run_id"]
-
-    if (
-        not isinstance(run_id, str)
-        or not run_id
-        or Path(run_id).name != run_id
-        or run_id in {".", ".."}
-    ):
-        raise ValueError("Invalid run ID in publication manifest.")
+    validate_run_id(run_id)
 
     run_directory = output_root / run_id
 
-    processed_path = run_directory / manifest["processed_file"]
-    rejected_path = run_directory / manifest["rejected_file"]
+    filenames = (
+        manifest["processed_file"],
+        manifest["rejected_file"],
+    )
 
-    # Ensure manifest paths cannot escape the run directory.
-    for path in (processed_path, rejected_path):
+    paths = []
+
+    for filename in filenames:
+
+        if (
+            not isinstance(filename, str)
+            or not filename
+            or Path(filename).name != filename
+        ):
+            raise ValueError(
+                "Invalid Parquet file path in manifest."
+            )
+
+        path = run_directory / filename
+
         if path.resolve().parent != run_directory.resolve():
-            raise ValueError("Invalid Parquet file path in manifest.")
+            raise ValueError(
+                "Invalid Parquet file path in manifest."
+            )
 
-    for path in (processed_path, rejected_path):
         if not path.is_file():
             raise FileNotFoundError(
                 f"Published Parquet file not found: {path}"
             )
 
-    processed_table = pq.read_table(processed_path)
-    rejected_table = pq.read_table(rejected_path)
+        paths.append(path)
 
-    actual_processed = processed_table.num_rows
-    actual_rejected = rejected_table.num_rows
+    processed_path, rejected_path = paths
+
+    # Read Parquet metadata without loading the full datasets.
+    processed_metadata = pq.ParquetFile(
+        processed_path
+    ).metadata
+
+    rejected_metadata = pq.ParquetFile(
+        rejected_path
+    ).metadata
+
+    actual_processed = processed_metadata.num_rows
+    actual_rejected = rejected_metadata.num_rows
 
     if actual_processed != manifest["records_processed"]:
         raise ValueError(
@@ -191,11 +215,17 @@ def write_parquet(
     schema: pa.Schema = TRANSACTION_SCHEMA,
     batch_size: int = 10_000,
 ) -> int:
+    """Write records to a Parquet file in batches."""
 
     if batch_size <= 0:
-        raise ValueError("batch_size must be greater than zero.")
+        raise ValueError(
+            "batch_size must be greater than zero."
+        )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     records_written = 0
 
@@ -217,7 +247,6 @@ def write_parquet(
                 )
 
                 writer.write_table(table)
-
                 records_written += len(batch)
                 batch.clear()
 
@@ -242,14 +271,40 @@ def write_transaction_outputs(
     ],
     output_root: Path,
     batch_size: int = 10_000,
+    run_id: str | None = None,
 ) -> tuple[int, int, Path]:
+    """
+    Write processed and rejected transactions into separate Parquet files.
+
+    Both files are written into a staging directory first.
+    The completed directory is published before the manifest is replaced.
+
+    When called by the pipeline, the pipeline's run ID is reused.
+    """
 
     if batch_size <= 0:
-        raise ValueError("batch_size must be greater than zero.")
+        raise ValueError(
+            "batch_size must be greater than zero."
+        )
 
-    output_root.mkdir(parents=True, exist_ok=True)
+    # Generate an ID only when one was not supplied by the caller.
+    if run_id is None:
+        run_id = uuid.uuid4().hex
 
-    # Recover from abandoned executions before starting a new run.
+    validate_run_id(run_id)
+
+    output_root.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    processed_written = 0
+    rejected_written = 0
+
+    processed_batch = []
+    rejected_batch = []
+
+    # Recover abandoned executions before starting a new run.
     removed_staging_dirs = cleanup_abandoned_staging_dirs(
         output_root
     )
@@ -260,15 +315,13 @@ def write_transaction_outputs(
             "staging director(ies)."
         )
 
-    processed_written = 0
-    rejected_written = 0
+    final_run_dir = output_root / run_id
 
-    processed_batch = []
-    rejected_batch = []
+    if final_run_dir.exists():
+        raise FileExistsError(
+            f"Run directory already exists: {final_run_dir}"
+        )
 
-    run_id = uuid.uuid4().hex
-
-    # Create a temporary directory on the same filesystem.
     staging_dir = Path(
         tempfile.mkdtemp(
             prefix=".staging-",
@@ -276,14 +329,13 @@ def write_transaction_outputs(
         )
     )
 
-    final_run_dir = output_root / run_id
     manifest_temp = None
 
     try:
         processed_temp = staging_dir / "transactions.parquet"
         rejected_temp = staging_dir / "rejected_transactions.parquet"
 
-        # Write both Parquet files in the staging directory.
+        # Write both Parquet files in batches.
         with (
             pq.ParquetWriter(
                 processed_temp,
@@ -345,8 +397,8 @@ def write_transaction_outputs(
                 rejected_writer.write_table(table)
                 rejected_written += len(rejected_batch)
 
-        # Both Parquet writers have closed successfully.
-        # Publish the complete run directory.
+        # Both writers have closed successfully.
+        # Publish the completed run directory.
         staging_dir.replace(final_run_dir)
 
         manifest = {
