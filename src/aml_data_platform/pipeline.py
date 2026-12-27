@@ -1,3 +1,4 @@
+
 import logging
 import threading
 import time
@@ -34,9 +35,7 @@ def iter_transaction_records(
         dict[str, object] | None,
     ]
 ]:
-    """
-    Validate and transform transactions one at a time.
-    """
+    """Validate and transform transactions one at a time."""
 
     for source_row_number, transaction in enumerate(
         transactions,
@@ -74,9 +73,7 @@ def _heartbeat_worker(
     run_id: str,
     stop_event: threading.Event,
 ) -> None:
-    """
-    Refresh the pipeline heartbeat periodically.
-    """
+    """Refresh the pipeline heartbeat periodically."""
 
     while not stop_event.wait(HEARTBEAT_INTERVAL_SECONDS):
         try:
@@ -89,16 +86,8 @@ def _heartbeat_worker(
             )
 
 
-def run_pipeline(
-    file_path: Path,
-) -> dict[str, int]:
-    """
-    Execute the complete extraction, validation,
-    transformation, and direct-to-R2 publication pipeline.
-
-    Track execution metadata in Supabase and send
-    periodic heartbeat updates while processing.
-    """
+def run_pipeline(file_path: Path) -> dict[str, int]:
+    """Execute ETL, publish outputs to R2 and track metadata in Supabase."""
 
     run_id = uuid.uuid4().hex
 
@@ -147,27 +136,33 @@ def run_pipeline(
     heartbeat_thread.start()
 
     try:
-        if not file_path.is_file():
-            raise FileNotFoundError(
-                f"Dataset not found: {file_path}"
+        try:
+            if not file_path.is_file():
+                raise FileNotFoundError(
+                    f"Dataset not found: {file_path}"
+                )
+
+            transactions = extract_transactions(file_path)
+
+            classified_transactions = iter_transaction_records(
+                transactions=transactions,
+                counts=counts,
             )
 
-        transactions = extract_transactions(file_path)
+            (
+                counts["records_loaded_processed"],
+                counts["records_loaded_rejected"],
+                output_location,
+            ) = write_transaction_outputs(
+                records=classified_transactions,
+                batch_size=BATCH_SIZE,
+                run_id=run_id,
+            )
 
-        classified_transactions = iter_transaction_records(
-            transactions=transactions,
-            counts=counts,
-        )
-
-        (
-            counts["records_loaded_processed"],
-            counts["records_loaded_rejected"],
-            output_location,
-        ) = write_transaction_outputs(
-            records=classified_transactions,
-            batch_size=BATCH_SIZE,
-            run_id=run_id,
-        )
+        finally:
+            # Stop heartbeat before final metadata updates.
+            stop_event.set()
+            heartbeat_thread.join()
 
     except Exception as error:
         finished_at = datetime.now(timezone.utc)
@@ -195,10 +190,7 @@ def run_pipeline(
 
         try:
             update_pipeline_run(failure_metadata)
-
-            logger.info(
-                "Failure metadata updated in Supabase."
-            )
+            logger.info("Failure metadata updated in Supabase.")
 
         except Exception:
             logger.exception(
@@ -206,10 +198,7 @@ def run_pipeline(
             )
 
         try:
-            metadata_path = write_run_metadata(
-                failure_metadata
-            )
-
+            metadata_path = write_run_metadata(failure_metadata)
             logger.info(
                 "Failure metadata saved to: %s",
                 metadata_path,
@@ -221,10 +210,6 @@ def run_pipeline(
             )
 
         raise
-
-    finally:
-        stop_event.set()
-        heartbeat_thread.join()
 
     finished_at = datetime.now(timezone.utc)
     duration = time.perf_counter() - start_time
@@ -247,17 +232,11 @@ def run_pipeline(
     for metric, value in counts.items():
         logger.info("%s: %s", metric, value)
 
-    logger.info(
-        "Execution duration: %.2f seconds",
-        duration,
-    )
+    logger.info("Execution duration: %.2f seconds", duration)
 
     try:
         update_pipeline_run(success_metadata)
-
-        logger.info(
-            "Success metadata updated in Supabase."
-        )
+        logger.info("Success metadata updated in Supabase.")
 
     except Exception:
         logger.exception(
@@ -267,14 +246,8 @@ def run_pipeline(
         )
 
     try:
-        metadata_path = write_run_metadata(
-            success_metadata
-        )
-
-        logger.info(
-            "Run metadata saved to: %s",
-            metadata_path,
-        )
+        metadata_path = write_run_metadata(success_metadata)
+        logger.info("Run metadata saved to: %s", metadata_path)
 
     except Exception:
         logger.exception(
