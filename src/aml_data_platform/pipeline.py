@@ -10,7 +10,11 @@ from aml_data_platform.extract import extract_transactions
 from aml_data_platform.validate import get_validation_errors
 from aml_data_platform.transform import transform_transaction
 from aml_data_platform.parquet_writer import write_transaction_outputs
-from aml_data_platform.run_metadata import write_run_metadata
+from aml_data_platform.run_metadata import (
+    create_pipeline_run,
+    update_pipeline_run,
+    write_run_metadata,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -33,13 +37,13 @@ def iter_transaction_records(
     Valid transactions are yielded as processed records.
     Invalid transactions are yielded as rejected records.
 
-    Source row numbering starts at 2 because row 1
-    contains the CSV header.
+    Source row numbering starts at 1 for the first
+    extracted transaction.
     """
 
     for source_row_number, transaction in enumerate(
         transactions,
-        start=2,
+        start=1,
     ):
         counts["records_extracted"] += 1
 
@@ -75,6 +79,9 @@ def run_pipeline(
     """
     Execute the complete extraction, validation,
     transformation, and direct-to-R2 publication pipeline.
+
+    Track execution metadata in Supabase and retain
+    a local JSON audit record.
     """
 
     run_id = uuid.uuid4().hex
@@ -95,6 +102,25 @@ def run_pipeline(
     }
 
     output_location = None
+
+    # Register the run before processing begins.
+    running_metadata = {
+        "run_id": run_id,
+        "status": "running",
+        "started_at": started_at.isoformat(),
+        "finished_at": None,
+        "duration_seconds": None,
+        "input_file": str(file_path),
+        "output_location": None,
+        "counts": counts.copy(),
+        "error": None,
+    }
+
+    create_pipeline_run(running_metadata)
+
+    logger.info(
+        "Pipeline run registered in Supabase."
+    )
 
     try:
         if not file_path.is_file():
@@ -143,6 +169,22 @@ def run_pipeline(
             duration,
         )
 
+        # Update the Supabase run record.
+        try:
+            update_pipeline_run(failure_metadata)
+
+            logger.info(
+                "Failure metadata updated in Supabase."
+            )
+
+        except Exception:
+            logger.exception(
+                "Could not update failure metadata in Supabase. "
+                "Run ID: %s",
+                run_id,
+            )
+
+        # Retain a local audit record.
         try:
             metadata_path = write_run_metadata(
                 failure_metadata
@@ -189,6 +231,22 @@ def run_pipeline(
         duration,
     )
 
+    # Update the Supabase run record.
+    try:
+        update_pipeline_run(success_metadata)
+
+        logger.info(
+            "Success metadata updated in Supabase."
+        )
+
+    except Exception:
+        logger.exception(
+            "Data publication succeeded, but Supabase "
+            "metadata could not be updated. Run ID: %s",
+            run_id,
+        )
+
+    # Retain a local audit record.
     try:
         metadata_path = write_run_metadata(
             success_metadata
@@ -201,8 +259,8 @@ def run_pipeline(
 
     except Exception:
         logger.exception(
-            "Data processing succeeded, but success metadata "
-            "could not be saved. Run ID: %s",
+            "Data processing succeeded, but local success "
+            "metadata could not be saved. Run ID: %s",
             run_id,
         )
 
