@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 import uuid
 
@@ -10,6 +11,7 @@ from aml_data_platform.extract import extract_transactions
 from aml_data_platform.validate import get_validation_errors
 from aml_data_platform.transform import transform_transaction
 from aml_data_platform.parquet_writer import write_transaction_outputs
+from aml_data_platform.maintenance import update_pipeline_heartbeat
 from aml_data_platform.run_metadata import (
     create_pipeline_run,
     update_pipeline_run,
@@ -20,6 +22,7 @@ from aml_data_platform.run_metadata import (
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 10_000
+HEARTBEAT_INTERVAL_SECONDS = 30
 
 
 def iter_transaction_records(
@@ -33,12 +36,6 @@ def iter_transaction_records(
 ]:
     """
     Validate and transform transactions one at a time.
-
-    Valid transactions are yielded as processed records.
-    Invalid transactions are yielded as rejected records.
-
-    Source row numbering starts at 1 for the first
-    extracted transaction.
     """
 
     for source_row_number, transaction in enumerate(
@@ -73,6 +70,25 @@ def iter_transaction_records(
         yield processed_record, None
 
 
+def _heartbeat_worker(
+    run_id: str,
+    stop_event: threading.Event,
+) -> None:
+    """
+    Refresh the pipeline heartbeat periodically.
+    """
+
+    while not stop_event.wait(HEARTBEAT_INTERVAL_SECONDS):
+        try:
+            update_pipeline_heartbeat(run_id)
+
+        except Exception:
+            logger.exception(
+                "Could not update pipeline heartbeat. Run ID: %s",
+                run_id,
+            )
+
+
 def run_pipeline(
     file_path: Path,
 ) -> dict[str, int]:
@@ -80,8 +96,8 @@ def run_pipeline(
     Execute the complete extraction, validation,
     transformation, and direct-to-R2 publication pipeline.
 
-    Track execution metadata in Supabase and retain
-    a local JSON audit record.
+    Track execution metadata in Supabase and send
+    periodic heartbeat updates while processing.
     """
 
     run_id = uuid.uuid4().hex
@@ -103,7 +119,6 @@ def run_pipeline(
 
     output_location = None
 
-    # Register the run before processing begins.
     running_metadata = {
         "run_id": run_id,
         "status": "running",
@@ -118,9 +133,18 @@ def run_pipeline(
 
     create_pipeline_run(running_metadata)
 
-    logger.info(
-        "Pipeline run registered in Supabase."
+    logger.info("Pipeline run registered in Supabase.")
+
+    stop_event = threading.Event()
+
+    heartbeat_thread = threading.Thread(
+        target=_heartbeat_worker,
+        args=(run_id, stop_event),
+        daemon=True,
+        name=f"heartbeat-{run_id}",
     )
+
+    heartbeat_thread.start()
 
     try:
         if not file_path.is_file():
@@ -169,7 +193,6 @@ def run_pipeline(
             duration,
         )
 
-        # Update the Supabase run record.
         try:
             update_pipeline_run(failure_metadata)
 
@@ -179,12 +202,9 @@ def run_pipeline(
 
         except Exception:
             logger.exception(
-                "Could not update failure metadata in Supabase. "
-                "Run ID: %s",
-                run_id,
+                "Could not update failure metadata in Supabase."
             )
 
-        # Retain a local audit record.
         try:
             metadata_path = write_run_metadata(
                 failure_metadata
@@ -202,6 +222,10 @@ def run_pipeline(
 
         raise
 
+    finally:
+        stop_event.set()
+        heartbeat_thread.join()
+
     finished_at = datetime.now(timezone.utc)
     duration = time.perf_counter() - start_time
 
@@ -217,10 +241,7 @@ def run_pipeline(
         "error": None,
     }
 
-    logger.info(
-        "Data processing and R2 publication completed."
-    )
-
+    logger.info("Data processing and R2 publication completed.")
     logger.info("Output location: %s", output_location)
 
     for metric, value in counts.items():
@@ -231,7 +252,6 @@ def run_pipeline(
         duration,
     )
 
-    # Update the Supabase run record.
     try:
         update_pipeline_run(success_metadata)
 
@@ -241,12 +261,11 @@ def run_pipeline(
 
     except Exception:
         logger.exception(
-            "Data publication succeeded, but Supabase "
-            "metadata could not be updated. Run ID: %s",
+            "Data publication succeeded, but Supabase metadata "
+            "could not be updated. Run ID: %s",
             run_id,
         )
 
-    # Retain a local audit record.
     try:
         metadata_path = write_run_metadata(
             success_metadata
@@ -259,8 +278,8 @@ def run_pipeline(
 
     except Exception:
         logger.exception(
-            "Data processing succeeded, but local success "
-            "metadata could not be saved. Run ID: %s",
+            "Data processing succeeded, but local success metadata "
+            "could not be saved. Run ID: %s",
             run_id,
         )
 
