@@ -132,13 +132,13 @@ def _verify_parquet_object(
     object_path: str,
     expected_rows: int,
 ) -> None:
-    """Verify an R2 Parquet object's existence and row count."""
+    """Verify a Parquet object's existence and row count."""
 
     file_info = filesystem.get_file_info(object_path)
 
     if file_info.type != pafs.FileType.File:
         raise FileNotFoundError(
-            f"Parquet object not found in R2: {object_path}"
+            f"Parquet object not found: {object_path}"
         )
 
     if file_info.size <= 0:
@@ -197,7 +197,6 @@ def verify_published_run(
     records_processed = manifest["records_processed"]
     records_rejected = manifest["records_rejected"]
 
-    # Validate manifest field types.
     if not isinstance(run_id, str):
         raise ValueError("Invalid run ID in manifest.")
 
@@ -218,7 +217,6 @@ def verify_published_run(
 
     validate_run_id(run_id)
 
-    # Confirm that manifest paths belong to this run.
     expected_processed_path = (
         f"{bucket}/processed/runs/{run_id}/transactions.parquet"
     )
@@ -233,7 +231,6 @@ def verify_published_run(
     if rejected_path != expected_rejected_path:
         raise ValueError("Invalid rejected Parquet path in manifest.")
 
-    # Verify the actual Parquet objects.
     _verify_parquet_object(
         filesystem,
         processed_path,
@@ -286,15 +283,25 @@ def write_transaction_outputs(
     filesystem = get_r2_filesystem()
     bucket = bucket_name or get_r2_bucket()
 
+    processed_directory = (
+        f"{bucket}/processed/runs/{run_id}"
+    )
+
+    rejected_directory = (
+        f"{bucket}/rejected/runs/{run_id}"
+    )
+
+    manifests_directory = f"{bucket}/manifests/runs"
+
     processed_path = (
-        f"{bucket}/processed/runs/{run_id}/transactions.parquet"
+        f"{processed_directory}/transactions.parquet"
     )
 
     rejected_path = (
-        f"{bucket}/rejected/runs/{run_id}/rejected_transactions.parquet"
+        f"{rejected_directory}/rejected_transactions.parquet"
     )
 
-    run_manifest_path = f"{bucket}/manifests/runs/{run_id}.json"
+    run_manifest_path = f"{manifests_directory}/{run_id}.json"
     current_manifest_path = f"{bucket}/manifests/current.json"
 
     processed_written = 0
@@ -304,12 +311,28 @@ def write_transaction_outputs(
     rejected_batch: list[dict[str, object]] = []
 
     # Once updating the current pointer begins, retain this run's
-    # objects even if the upload reports an error. The pointer may
-    # already have been committed remotely.
+    # objects even if the upload reports an error.
     current_pointer_started = False
 
     try:
-        # Create both Parquet objects directly in R2.
+        # Create parent directories.
+        # Required by local filesystem tests; harmless for R2.
+        filesystem.create_dir(
+            processed_directory,
+            recursive=True,
+        )
+
+        filesystem.create_dir(
+            rejected_directory,
+            recursive=True,
+        )
+
+        filesystem.create_dir(
+            manifests_directory,
+            recursive=True,
+        )
+
+        # Write both Parquet outputs.
         with (
             pq.ParquetWriter(
                 processed_path,
@@ -326,9 +349,17 @@ def write_transaction_outputs(
         ):
             for processed_record, rejected_record in records:
 
-                if processed_record is None and rejected_record is None:
+                # Exactly one output classification is required.
+                if (
+                    processed_record is None
+                    and rejected_record is None
+                ) or (
+                    processed_record is not None
+                    and rejected_record is not None
+                ):
                     raise ValueError(
-                        "A transaction cannot be both processed and rejected."
+                        "Each transaction must be either processed "
+                        "or rejected, but not both."
                     )
 
                 if processed_record is not None:
@@ -380,7 +411,7 @@ def write_transaction_outputs(
                 rejected_written += len(rejected_batch)
 
         # Both Parquet writers are now closed.
-        # Verify the actual objects before publishing manifests.
+        # Verify the objects before publishing manifests.
         _verify_parquet_object(
             filesystem,
             processed_path,
