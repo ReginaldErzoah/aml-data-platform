@@ -89,4 +89,4 @@ Planned capabilities include:
 - An intelligence dashboard using Streamlit.
 - AI-assisted investigation and decision support.
 
-These capabilities are planned and should not be interpreted as currently implemented
+These capabilities are planned and should not be interpreted as currently implemen
